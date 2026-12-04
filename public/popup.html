@@ -108,6 +108,9 @@
         color: #8b95a1;
         min-height: 16px;
       }
+      .hidden {
+        display: none;
+      }
     </style>
   </head>
   <body>
@@ -129,7 +132,16 @@
       </div>
     </div>
 
-    <form id="portal-auth-form">
+    <div class="actions hidden" id="linked-actions">
+      <button id="btn-change-account" class="btn-secondary" type="button">
+        다른 계정으로 변경
+      </button>
+      <button id="btn-clear-session" class="btn-secondary" type="button">
+        연동 해제
+      </button>
+    </div>
+
+    <form id="portal-auth-form" class="hidden">
       <div class="form-group">
         <label for="input-student-id">포털 학번</label>
         <input id="input-student-id" type="text" placeholder="예: 202301234" autocomplete="username" />
@@ -146,17 +158,11 @@
         <button id="btn-submit-auth" class="btn-primary" type="submit">
           연동하고 계속하기
         </button>
+        <button id="btn-cancel-change" class="btn-secondary hidden" type="button">
+          취소
+        </button>
       </div>
     </form>
-
-    <div class="actions" style="margin-top: 8px;">
-      <button id="btn-open-portal" class="btn-secondary" type="button">
-        인천대 포털 로그인 페이지 열기
-      </button>
-      <button id="btn-clear-session" class="btn-secondary" type="button">
-        저장된 세션 자격증명 삭제
-      </button>
-    </div>
 
     <div class="note" id="feedback"></div>
     <script src="popup.js"></script>
