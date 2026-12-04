@@ -82,22 +82,15 @@ async function handleExtensionMessage(
   switch (type) {
     case "checkPortalAccount": {
       const creds = await ChromeSessionCredentialStore.getCredentials();
-      const hasBrowserSession = await hasActivePortalBrowserSession();
-      const studentId =
-        creds?.studentId ||
-        (await ChromeSessionCredentialStore.getLastKnownStudentId());
+      const studentId = creds?.studentId || "";
 
       return wrap({
         type: "checkPortalAccountResult",
         success: true,
         data: {
-          linked: Boolean(creds?.studentId || hasBrowserSession),
+          linked: Boolean(creds?.studentId),
           studentId,
-          authMode: creds?.studentId
-            ? "session_credentials"
-            : hasBrowserSession
-              ? "browser_cookie"
-              : "none",
+          authMode: creds?.studentId ? "session_credentials" : "none",
         },
       });
     }
@@ -380,17 +373,13 @@ async function handleExtensionMessage(
 
     case "getExtensionStatus": {
       const creds = await ChromeSessionCredentialStore.getCredentials();
-      const hasBrowserSession = await hasActivePortalBrowserSession();
-      const studentId =
-        creds?.studentId ||
-        (await ChromeSessionCredentialStore.getLastKnownStudentId());
+      const studentId = creds?.studentId || "";
       return wrap({
         type: "getExtensionStatusResult",
         success: true,
         data: {
-          linked: Boolean(creds?.studentId || hasBrowserSession),
+          linked: Boolean(creds?.studentId),
           hasCredentials: Boolean(creds?.studentId),
-          hasBrowserSession,
           studentId,
         },
       });
