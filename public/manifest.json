@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "UNIDorm 포털 연동 도우미",
+  "name": "인천대 서비스 연동 도우미",
   "version": "1.0.0",
-  "description": "PC 브라우저의 UNIDorm 웹에서 인천대학교 포털/ERP 학적·기숙사 정보를 로컬 브라우저 세션으로 조회할 수 있게 연결합니다.",
+  "description": "PC 브라우저의 INTIP·UNIDorm·INU 에이전트 웹에서 인천대학교 포털·이러닝·도서관 정보를 로컬 브라우저 세션으로 조회할 수 있게 연결합니다.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -20,14 +20,15 @@
     "https://portal.inu.ac.kr/*",
     "http://erp.inu.ac.kr/*",
     "https://erp.inu.ac.kr/*",
-    "https://lms.inu.ac.kr/*"
+    "https://lms.inu.ac.kr/*",
+    "https://lib.inu.ac.kr/*"
   ],
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
   "action": {
-    "default_title": "UNIDorm 포털 연동 도우미",
+    "default_title": "인천대 서비스 연동 도우미",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
@@ -43,6 +44,7 @@
         "https://*.inuappcenter.kr/*",
         "https://unidorm-test.pages.dev/*",
         "https://*.unidorm-test.pages.dev/*",
+        "http://localhost:3000/*",
         "http://localhost:5173/*",
         "http://127.0.0.1:5173/*"
       ],

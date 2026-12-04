@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>UNIDorm 포털 연동 도우미</title>
+    <title>인천대 서비스 연동 도우미</title>
     <style>
       * {
         box-sizing: border-box;
       }
       body {
-        width: 300px;
+        width: 340px;
         margin: 0;
-        padding: 16px;
+        padding: 18px;
         font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", sans-serif;
         color: #191f28;
         background: #ffffff;
@@ -50,6 +50,36 @@
         font-weight: 600;
         color: #191f28;
       }
+      .form-group {
+        margin-bottom: 10px;
+      }
+      .form-group label {
+        display: block;
+        margin-bottom: 4px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #333d4b;
+      }
+      .form-group input[type="text"],
+      .form-group input[type="password"] {
+        width: 100%;
+        padding: 9px 11px;
+        border: 1px solid #d1d6db;
+        border-radius: 8px;
+        font-size: 13px;
+        outline: none;
+      }
+      .form-group input:focus {
+        border-color: #191f28;
+      }
+      .checkbox-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 12px;
+        font-size: 12px;
+        color: #4e5968;
+      }
       .actions {
         display: flex;
         flex-direction: column;
@@ -65,7 +95,7 @@
         cursor: pointer;
       }
       .btn-primary {
-        background: #3182f6;
+        background: #191f28;
         color: #ffffff;
       }
       .btn-secondary {
@@ -76,14 +106,15 @@
         margin-top: 10px;
         font-size: 11px;
         color: #8b95a1;
+        min-height: 16px;
       }
     </style>
   </head>
   <body>
-    <h1>UNIDorm 포털 연동</h1>
-    <p>포털 로그인 세션과 자격증명은 이 브라우저에서만 사용되며 외부 서버로 전송되지 않습니다.</p>
+    <h1>인천대 서비스 연동 도우미</h1>
+    <p>포털·이러닝·도서관 로그인 세션은 이 브라우저 안에서만 처리되며 외부 서버로 전송되지 않습니다.</p>
 
-    <div class="status-box">
+    <div class="status-box" id="status-section">
       <div class="status-row">
         <span class="label">연동 상태</span>
         <span class="value" id="status-linked">확인 중...</span>
@@ -98,9 +129,29 @@
       </div>
     </div>
 
-    <div class="actions">
-      <button id="btn-open-portal" class="btn-primary" type="button">
-        인천대 포털 로그인 열기
+    <form id="portal-auth-form">
+      <div class="form-group">
+        <label for="input-student-id">포털 학번</label>
+        <input id="input-student-id" type="text" placeholder="예: 202301234" autocomplete="username" />
+      </div>
+      <div class="form-group">
+        <label for="input-password">비밀번호</label>
+        <input id="input-password" type="password" placeholder="포털 비밀번호" autocomplete="current-password" />
+      </div>
+      <label class="checkbox-row">
+        <input id="input-persist-session" type="checkbox" checked />
+        <span>브라우저 종료 시까지 세션 유지 (해제 시 1회만 사용)</span>
+      </label>
+      <div class="actions">
+        <button id="btn-submit-auth" class="btn-primary" type="submit">
+          연동하고 계속하기
+        </button>
+      </div>
+    </form>
+
+    <div class="actions" style="margin-top: 8px;">
+      <button id="btn-open-portal" class="btn-secondary" type="button">
+        인천대 포털 로그인 페이지 열기
       </button>
       <button id="btn-clear-session" class="btn-secondary" type="button">
         저장된 세션 자격증명 삭제

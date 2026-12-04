@@ -1,33 +1,62 @@
-import { EXTENSION_BRIDGE_CHANNEL } from "@inu-appcenter/unidorm-portal-helper";
+import {
+  INU_EXTENSION_BRIDGE_CHANNEL,
+  SUPPORTED_EXTENSION_BRIDGE_CHANNELS,
+} from "@inu-appcenter/inu-action-core";
 
 interface WebToExtMessage {
-  channel: typeof EXTENSION_BRIDGE_CHANNEL;
+  channel: string;
   direction: "web-to-ext";
   type: string;
   requestId?: string;
   payload?: unknown;
 }
 
-function markExtensionReady(): void {
-  const root = document.documentElement;
-  if (root) {
-    root.dataset.unidormExtension = "1";
-    root.dataset.unidormExtensionVersion = chrome.runtime.getManifest().version;
-  }
-  window.dispatchEvent(
-    new CustomEvent("unidormExtensionReady", {
-      detail: {
-        version: chrome.runtime.getManifest().version,
-      },
-    }),
+function isSupportedChannel(channel: unknown): channel is string {
+  return (
+    typeof channel === "string" &&
+    (SUPPORTED_EXTENSION_BRIDGE_CHANNELS as readonly string[]).includes(channel)
   );
 }
 
-// document_start 시점에 즉시 마킹하고 DOMContentLoaded 시 한 번 더 알림
+function markExtensionReady(): void {
+  const version = chrome.runtime.getManifest().version;
+  const root = document.documentElement;
+  if (root) {
+    root.dataset.inuCampusExtension = "1";
+    root.dataset.inuCampusExtensionVersion = version;
+    // 하위 호환용 레거시 마커 유지
+    root.dataset.unidormExtension = "1";
+    root.dataset.unidormExtensionVersion = version;
+  }
+  window.dispatchEvent(
+    new CustomEvent("inuCampusExtensionReady", { detail: { version } }),
+  );
+  window.dispatchEvent(
+    new CustomEvent("unidormExtensionReady", { detail: { version } }),
+  );
+}
+
 markExtensionReady();
 if (document.readyState === "loading") {
   window.addEventListener("DOMContentLoaded", markExtensionReady, { once: true });
 }
+
+// Background에서 온디맨드 인증 완료 등을 현재 웹 탭으로 알릴 때 브로드캐스트
+chrome.runtime.onMessage.addListener((message) => {
+  if (!message || typeof message !== "object") return;
+  if (message.type === "portalAuthCompleted") {
+    window.postMessage(
+      {
+        channel: INU_EXTENSION_BRIDGE_CHANNEL,
+        direction: "ext-to-web",
+        type: "portalAuthCompleted",
+        success: Boolean(message.success),
+        data: message.data,
+      },
+      window.location.origin,
+    );
+  }
+});
 
 window.addEventListener("message", (event: MessageEvent) => {
   if (event.source !== window) return;
@@ -37,18 +66,20 @@ window.addEventListener("message", (event: MessageEvent) => {
   if (
     !data ||
     typeof data !== "object" ||
-    data.channel !== EXTENSION_BRIDGE_CHANNEL ||
+    !isSupportedChannel(data.channel) ||
     data.direction !== "web-to-ext" ||
     typeof data.type !== "string"
   ) {
     return;
   }
 
+  const replyChannel = data.channel;
+
   // Ping 요청은 Service Worker를 깨우지 않고 즉시 응답
   if (data.type === "ping") {
     window.postMessage(
       {
-        channel: EXTENSION_BRIDGE_CHANNEL,
+        channel: replyChannel,
         direction: "ext-to-web",
         type: "pingResult",
         requestId: data.requestId,
@@ -74,7 +105,7 @@ window.addEventListener("message", (event: MessageEvent) => {
       if (runtimeError) {
         window.postMessage(
           {
-            channel: EXTENSION_BRIDGE_CHANNEL,
+            channel: replyChannel,
             direction: "ext-to-web",
             type: `${data.type}Result`,
             requestId: data.requestId,
@@ -90,7 +121,7 @@ window.addEventListener("message", (event: MessageEvent) => {
 
       window.postMessage(
         {
-          channel: EXTENSION_BRIDGE_CHANNEL,
+          channel: replyChannel,
           direction: "ext-to-web",
           ...(response || {
             type: `${data.type}Result`,

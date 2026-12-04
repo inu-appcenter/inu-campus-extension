@@ -14,7 +14,7 @@ import {
   type ErpActionOptions,
   type ErpQueryExecutionResult,
   type PortalDriver,
-} from "@inu-appcenter/unidorm-portal-helper";
+} from "@inu-appcenter/inu-action-core";
 import { ChromeSessionCredentialStore } from "./credentialStore";
 
 const ERP_HTTPS_SSO_URL = `${ERP_HTTPS_ORIGIN}/com/SsoCtr/initPageWork.do?loginGbn=sso`;

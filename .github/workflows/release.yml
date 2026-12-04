@@ -1,4 +1,4 @@
-name: Release UNIDorm Chrome Extension
+name: Release INU Campus Extension
 
 on:
   push:

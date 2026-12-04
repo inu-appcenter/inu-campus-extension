@@ -1,23 +1,47 @@
 import {
   classifyPortalError,
   createAgentActionExecutor,
+  createLibraryAuthService,
+  createLmsAuthService,
   PORTAL_LOGIN_URL,
   type AgentBridgeResponse,
-  type ClientActionInstruction,
-} from "@inu-appcenter/unidorm-portal-helper";
+  type RawClientActionInstruction,
+} from "@inu-appcenter/inu-action-core";
 import {
   ChromePortalDriver,
   hasActivePortalBrowserSession,
 } from "./chromePortalDriver";
-import { ChromeSessionCredentialStore } from "./credentialStore";
+import {
+  ChromeSessionCredentialStore,
+  ChromeSessionSecretStore,
+} from "./credentialStore";
+
+const EXTENSION_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 INU-Campus-Extension";
 
 const portalDriver = new ChromePortalDriver();
+
+const libraryAuthService = createLibraryAuthService({
+  secretStore: ChromeSessionSecretStore,
+  portalCredentialStore: ChromeSessionCredentialStore,
+  userAgent: EXTENSION_USER_AGENT,
+});
+
+const lmsAuthService = createLmsAuthService({
+  secretStore: ChromeSessionSecretStore,
+  portalCredentialStore: ChromeSessionCredentialStore,
+  userAgent: EXTENSION_USER_AGENT,
+});
+
 const executeAgentAction = createAgentActionExecutor({
   driver: portalDriver,
   credentialStore: ChromeSessionCredentialStore,
+  domainAuthProviders: {
+    LIBRARY: libraryAuthService,
+    LMS: lmsAuthService,
+  },
   allowSessionOnlyPortalAuth: true,
-  userAgent:
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 UNIDorm-Extension",
+  userAgent: EXTENSION_USER_AGENT,
 });
 
 interface IncomingExtensionMessage {
@@ -26,8 +50,28 @@ interface IncomingExtensionMessage {
   payload?: any;
 }
 
+let pendingAuthRequesterTabId: number | null = null;
+let pendingAuthResolve: ((res: { success: boolean; studentId?: string; cancelled?: boolean }) => void) | null = null;
+
+async function notifyRequesterTab(
+  tabId: number | null,
+  data: { success: boolean; studentId?: string; cancelled?: boolean },
+): Promise<void> {
+  if (tabId == null) return;
+  try {
+    await chrome.tabs.sendMessage(tabId, {
+      type: "portalAuthCompleted",
+      success: data.success,
+      data,
+    });
+  } catch {
+    // 탭이 이미 닫혔으면 무시
+  }
+}
+
 async function handleExtensionMessage(
   msg: IncomingExtensionMessage,
+  sender?: chrome.runtime.MessageSender,
 ): Promise<AgentBridgeResponse> {
   const { type, payload, requestId } = msg;
   const wrap = (res: AgentBridgeResponse): AgentBridgeResponse => ({
@@ -60,15 +104,22 @@ async function handleExtensionMessage(
 
     case "savePortalAccount": {
       try {
-        const { studentId, password } = payload || {};
-        await ChromeSessionCredentialStore.saveCredentials({
-          studentId,
-          password,
-        });
+        const { studentId, password, persistSession = true } = payload || {};
+        if (persistSession) {
+          await ChromeSessionCredentialStore.saveCredentials({
+            studentId,
+            password,
+          });
+        } else {
+          ChromeSessionCredentialStore.setEphemeralCredentials({
+            studentId,
+            password,
+          });
+        }
         return wrap({
           type: "savePortalAccountResult",
           success: true,
-          data: { linked: true },
+          data: { linked: true, persistSession: Boolean(persistSession) },
         });
       } catch (err: unknown) {
         return wrap({
@@ -83,6 +134,8 @@ async function handleExtensionMessage(
     case "deletePortalAccount": {
       try {
         await ChromeSessionCredentialStore.clearCredentials();
+        await libraryAuthService.logout();
+        await lmsAuthService.logout();
         return wrap({
           type: "deletePortalAccountResult",
           success: true,
@@ -96,6 +149,163 @@ async function handleExtensionMessage(
             err instanceof Error ? err.message : "포털 계정 삭제 실패",
         });
       }
+    }
+
+    case "checkLibraryAccount": {
+      const creds = await libraryAuthService.getCredentials();
+      const token = await libraryAuthService.getToken();
+      const user = await libraryAuthService.getUserInfo();
+      return wrap({
+        type: "checkLibraryAccountResult",
+        success: true,
+        data: {
+          linked: Boolean(creds || token),
+          user,
+        },
+      });
+    }
+
+    case "saveLibraryAccount": {
+      const loginId = String(payload?.loginId || payload?.studentId || "").trim();
+      const password = String(payload?.password || "").trim();
+      const res = await libraryAuthService.login({ loginId, password });
+      return wrap({
+        type: "saveLibraryAccountResult",
+        success: res.success,
+        data: res.success ? { linked: true, user: res.user } : undefined,
+        errorMessage: res.errorMessage,
+      });
+    }
+
+    case "deleteLibraryAccount": {
+      await libraryAuthService.logout();
+      return wrap({
+        type: "deleteLibraryAccountResult",
+        success: true,
+        data: { linked: false },
+      });
+    }
+
+    case "checkLmsAccount": {
+      const creds = await lmsAuthService.getCredentials();
+      const token = await lmsAuthService.getToken();
+      const user = await lmsAuthService.getUserInfo();
+      return wrap({
+        type: "checkLmsAccountResult",
+        success: true,
+        data: {
+          linked: Boolean(creds || token),
+          user,
+        },
+      });
+    }
+
+    case "saveLmsAccount": {
+      const username = String(payload?.username || payload?.studentId || "").trim();
+      const password = String(payload?.password || "").trim();
+      const res = await lmsAuthService.login({ username, password });
+      return wrap({
+        type: "saveLmsAccountResult",
+        success: res.success,
+        data: res.success ? { linked: true, user: res.user } : undefined,
+        errorMessage: res.errorMessage,
+      });
+    }
+
+    case "deleteLmsAccount": {
+      await lmsAuthService.logout();
+      return wrap({
+        type: "deleteLmsAccountResult",
+        success: true,
+        data: { linked: false },
+      });
+    }
+
+    case "openPortalAuthModal": {
+      try {
+        pendingAuthRequesterTabId = sender?.tab?.id ?? null;
+        const authUrl = chrome.runtime.getURL("popup.html?mode=auth");
+        const resultPromise = new Promise<{
+          success: boolean;
+          studentId?: string;
+          cancelled?: boolean;
+        }>((resolve) => {
+          pendingAuthResolve = resolve;
+          setTimeout(() => {
+            if (pendingAuthResolve === resolve) {
+              pendingAuthResolve = null;
+              resolve({ success: false, cancelled: true });
+            }
+          }, 180_000);
+        });
+
+        await chrome.windows.create({
+          url: authUrl,
+          type: "popup",
+          width: 380,
+          height: 540,
+        });
+
+        const authResult = await resultPromise;
+        return wrap({
+          type: "openPortalAuthModalResult",
+          success: authResult.success,
+          data: authResult,
+          errorCode: authResult.success ? undefined : "AUTH_CANCELLED",
+          errorMessage: authResult.success
+            ? undefined
+            : "포털 로그인이 완료되지 않았습니다.",
+        });
+      } catch (err: unknown) {
+        return wrap({
+          type: "openPortalAuthModalResult",
+          success: false,
+          errorCode: "AUTH_MODAL_ERROR",
+          errorMessage:
+            err instanceof Error ? err.message : "로그인 창을 열 수 없습니다.",
+        });
+      }
+    }
+
+    case "completePortalAuth": {
+      const studentId = String(payload?.studentId || "").trim();
+      const password = String(payload?.password || "").trim();
+      const persistSession = payload?.persistSession !== false;
+
+      if (!studentId || !password) {
+        return wrap({
+          type: "completePortalAuthResult",
+          success: false,
+          errorMessage: "학번과 비밀번호를 모두 입력해 주세요.",
+        });
+      }
+
+      if (persistSession) {
+        await ChromeSessionCredentialStore.saveCredentials({
+          studentId,
+          password,
+        });
+      } else {
+        ChromeSessionCredentialStore.setEphemeralCredentials({
+          studentId,
+          password,
+        });
+      }
+
+      const completionPayload = { success: true, studentId };
+      if (pendingAuthResolve) {
+        const resolveFn = pendingAuthResolve;
+        pendingAuthResolve = null;
+        resolveFn(completionPayload);
+      }
+      await notifyRequesterTab(pendingAuthRequesterTabId, completionPayload);
+      pendingAuthRequesterTabId = null;
+
+      return wrap({
+        type: "completePortalAuthResult",
+        success: true,
+        data: { linked: true, studentId, persistSession },
+      });
     }
 
     case "fetchAcademicInfo": {
@@ -116,12 +326,15 @@ async function handleExtensionMessage(
           actionId: "PORTAL_GET_ACADEMIC_RECORD",
         });
 
+        ChromeSessionCredentialStore.consumeEphemeralIfPresent();
+
         return wrap({
           type: "fetchAcademicInfoResult",
           success: true,
           data: { rawSsv },
         });
       } catch (err: unknown) {
+        ChromeSessionCredentialStore.consumeEphemeralIfPresent();
         const errorMessage =
           err instanceof Error
             ? err.message
@@ -138,12 +351,13 @@ async function handleExtensionMessage(
     case "executeAgentAction": {
       try {
         const instruction = payload?.instruction as
-          | ClientActionInstruction
+          | RawClientActionInstruction
           | undefined;
         if (!instruction) {
           throw new Error("instruction 파라미터가 누락되었습니다.");
         }
         const actionResult = await executeAgentAction(instruction);
+        ChromeSessionCredentialStore.consumeEphemeralIfPresent();
         return wrap({
           type: "executeAgentActionResult",
           success: actionResult.success,
@@ -153,6 +367,7 @@ async function handleExtensionMessage(
           errorMessage: actionResult.errorMessage,
         });
       } catch (err: unknown) {
+        ChromeSessionCredentialStore.consumeEphemeralIfPresent();
         return wrap({
           type: "executeAgentActionResult",
           success: false,
@@ -200,12 +415,12 @@ async function handleExtensionMessage(
 }
 
 chrome.runtime.onMessage.addListener(
-  (message: IncomingExtensionMessage, _sender, sendResponse) => {
+  (message: IncomingExtensionMessage, sender, sendResponse) => {
     if (!message || typeof message.type !== "string") {
       return false;
     }
 
-    handleExtensionMessage(message)
+    handleExtensionMessage(message, sender)
       .then((response) => sendResponse(response))
       .catch((err) => {
         sendResponse({
@@ -218,7 +433,6 @@ chrome.runtime.onMessage.addListener(
         });
       });
 
-    // 비동기 sendResponse를 위해 true 반환
     return true;
   },
 );

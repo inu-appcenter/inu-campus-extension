@@ -1,7 +1,7 @@
 {
-  "name": "unidorm-chrome-extension",
+  "name": "inu-campus-extension",
   "version": "1.0.0",
-  "description": "UNIDorm PC 브라우저용 인천대 포털/ERP 로컬 연동 Chrome Extension (Manifest V3)",
+  "description": "PC 브라우저용 인천대학교 포털·이러닝·도서관 공용 로컬 연동 Chrome Extension (Manifest V3)",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@inu-appcenter/unidorm-portal-helper": "^1.0.0"
+    "@inu-appcenter/inu-action-core": "^2.0.0"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.295",
