@@ -11,7 +11,7 @@ const manifest = JSON.parse(
   readFileSync(resolve(distDir, "manifest.json"), "utf-8"),
 );
 const version = manifest.version || "1.0.0";
-const zipPath = resolve(releaseDir, `unidorm-chrome-extension-v${version}.zip`);
+const zipPath = resolve(releaseDir, `inu-campus-extension-v${version}.zip`);
 
 if (existsSync(zipPath)) {
   rmSync(zipPath);
@@ -34,4 +34,4 @@ if (process.platform === "win32") {
   });
 }
 
-console.log(`[unidorm-chrome-extension] Store package created: ${zipPath}`);
+console.log(`[inu-campus-extension] Store package created: ${zipPath}`);

@@ -51,5 +51,5 @@ if (existsSync(iconsSrc)) {
 }
 
 console.log(
-  `[unidorm-chrome-extension] Copied assets to dist/ (mode: ${isProd ? "store-prod" : "dev"})`,
+  `[inu-campus-extension] Copied assets to dist/ (mode: ${isProd ? "store-prod" : "dev"})`,
 );
