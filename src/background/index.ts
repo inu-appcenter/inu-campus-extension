@@ -40,7 +40,7 @@ const executeAgentAction = createAgentActionExecutor({
     LIBRARY: libraryAuthService,
     LMS: lmsAuthService,
   },
-  allowSessionOnlyPortalAuth: true,
+  allowSessionOnlyPortalAuth: false,
   userAgent: EXTENSION_USER_AGENT,
 });
 
@@ -304,13 +304,12 @@ async function handleExtensionMessage(
     case "fetchAcademicInfo": {
       try {
         const creds = await ChromeSessionCredentialStore.getCredentials();
-        const hasSession = await hasActivePortalBrowserSession();
-        if (!creds && !hasSession) {
+        if (!creds) {
           return wrap({
             type: "fetchAcademicInfoResult",
             success: false,
             errorCode: "NO_CREDENTIALS",
-            errorMessage: "포털 계정 연동 또는 포털 로그인이 필요합니다.",
+            errorMessage: "포털 계정 연동이 필요합니다.",
           });
         }
 
