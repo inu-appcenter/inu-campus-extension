@@ -9,7 +9,7 @@
         box-sizing: border-box;
       }
       body {
-        width: 340px;
+        width: 348px;
         margin: 0;
         padding: 18px;
         font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", sans-serif;
@@ -74,11 +74,15 @@
       }
       .checkbox-row {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         gap: 6px;
         margin-bottom: 12px;
         font-size: 12px;
+        line-height: 1.4;
         color: #4e5968;
+      }
+      .checkbox-row input {
+        margin-top: 2px;
       }
       .actions {
         display: flex;
@@ -94,6 +98,10 @@
         font-weight: 600;
         cursor: pointer;
       }
+      button:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
       .btn-primary {
         background: #191f28;
         color: #ffffff;
@@ -102,11 +110,36 @@
         background: #f2f4f6;
         color: #333d4b;
       }
+      .unlink-note {
+        margin: 2px 0 0;
+        font-size: 11px;
+        line-height: 1.45;
+        color: #6b7684;
+      }
       .note {
         margin-top: 10px;
-        font-size: 11px;
-        color: #8b95a1;
+        font-size: 12px;
+        line-height: 1.4;
+        color: #4e5968;
         min-height: 16px;
+      }
+      .note.error {
+        color: #f04452;
+      }
+      .note.success {
+        color: #04b05c;
+      }
+      .legal-footer {
+        margin-top: 12px;
+        padding-top: 10px;
+        border-top: 1px solid #e5e8eb;
+        font-size: 11px;
+        line-height: 1.45;
+        color: #8b95a1;
+      }
+      .legal-footer a {
+        color: #4e5968;
+        text-decoration: underline;
       }
       .hidden {
         display: none;
@@ -115,7 +148,7 @@
   </head>
   <body>
     <h1>인천대 서비스 연동 도우미</h1>
-    <p>포털·이러닝·도서관 로그인 세션은 이 브라우저 안에서만 처리되며 외부 서버로 전송되지 않습니다.</p>
+    <p>포털·이러닝·도서관 로그인 세션은 이 브라우저 메모리에서만 처리되며 외부 서버로 전송되지 않습니다.</p>
 
     <div class="status-box" id="status-section">
       <div class="status-row">
@@ -126,12 +159,19 @@
         <span class="label">학번</span>
         <span class="value" id="status-student-id">-</span>
       </div>
+      <div class="status-row hidden" id="row-expires-at">
+        <span class="label">세션 만료</span>
+        <span class="value" id="status-expires-at">-</span>
+      </div>
     </div>
 
     <div class="actions hidden" id="linked-actions">
       <button id="btn-clear-session" class="btn-secondary" type="button">
         연동 해제
       </button>
+      <p class="unlink-note">
+        연동 해제 시 확장에 저장된 자격증명과 이러닝·도서관 토큰이 삭제됩니다.
+      </p>
     </div>
 
     <form id="portal-auth-form" class="hidden">
@@ -145,7 +185,7 @@
       </div>
       <label class="checkbox-row">
         <input id="input-persist-session" type="checkbox" checked />
-        <span>브라우저 종료 시까지 세션 유지 (해제 시 1회만 사용)</span>
+        <span>브라우저 종료 시까지 세션 유지 (공용 PC에서는 해제 권장 · 60분 미사용 시 자동 만료)</span>
       </label>
       <div class="actions">
         <button id="btn-submit-auth" class="btn-primary" type="submit">
@@ -155,6 +195,11 @@
     </form>
 
     <div class="note" id="feedback"></div>
+
+    <div class="legal-footer">
+      학번·비밀번호는 포털·이러닝·도서관 연동에만 쓰이며, 브라우저 종료·연동 해제·60분 미사용 시 즉시 파기됩니다.
+      <a href="https://intip.inuappcenter.kr/privacy" target="_blank" rel="noopener noreferrer">개인정보 처리방침</a>
+    </div>
     <script src="popup.js"></script>
   </body>
 </html>

@@ -2,11 +2,34 @@ interface ExtensionStatusData {
   linked?: boolean;
   hasCredentials?: boolean;
   studentId?: string;
+  expiresAt?: number | null;
+}
+
+function formatRemainingMinutes(expiresAt?: number | null): string {
+  if (!expiresAt || typeof expiresAt !== "number") return "1회성 사용";
+  const diffMs = expiresAt - Date.now();
+  if (diffMs <= 0) return "만료됨";
+  const mins = Math.max(1, Math.ceil(diffMs / 60_000));
+  return `약 ${mins}분 후 자동 만료`;
+}
+
+function setFeedback(
+  el: HTMLElement | null,
+  message: string,
+  tone: "normal" | "error" | "success" = "normal",
+): void {
+  if (!el) return;
+  el.textContent = message;
+  el.classList.remove("error", "success");
+  if (tone === "error") el.classList.add("error");
+  if (tone === "success") el.classList.add("success");
 }
 
 async function refreshStatus(): Promise<ExtensionStatusData> {
   const linkedEl = document.getElementById("status-linked");
   const sidEl = document.getElementById("status-student-id");
+  const expiresRow = document.getElementById("row-expires-at");
+  const expiresEl = document.getElementById("status-expires-at");
   const linkedActions = document.getElementById("linked-actions");
   const form = document.getElementById("portal-auth-form");
 
@@ -20,6 +43,15 @@ async function refreshStatus(): Promise<ExtensionStatusData> {
     }
     if (sidEl) {
       sidEl.textContent = data.studentId || "-";
+    }
+    if (expiresRow && expiresEl) {
+      if (isLinked) {
+        expiresRow.classList.remove("hidden");
+        expiresEl.textContent = formatRemainingMinutes(data.expiresAt);
+      } else {
+        expiresRow.classList.add("hidden");
+        expiresEl.textContent = "-";
+      }
     }
 
     if (isLinked) {
@@ -45,7 +77,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   const sidInput = document.getElementById("input-student-id") as HTMLInputElement | null;
   const pwInput = document.getElementById("input-password") as HTMLInputElement | null;
   const persistInput = document.getElementById("input-persist-session") as HTMLInputElement | null;
-  const clearBtn = document.getElementById("btn-clear-session");
+  const submitBtn = document.getElementById("btn-submit-auth") as HTMLButtonElement | null;
+  const clearBtn = document.getElementById("btn-clear-session") as HTMLButtonElement | null;
   const feedbackEl = document.getElementById("feedback");
 
   const statusData = await refreshStatus();
@@ -61,39 +94,68 @@ document.addEventListener("DOMContentLoaded", async () => {
     const persistSession = persistInput ? persistInput.checked : true;
 
     if (!studentId || !password) {
-      if (feedbackEl) {
-        feedbackEl.textContent = "학번과 비밀번호를 모두 입력해 주세요.";
-      }
+      setFeedback(feedbackEl, "학번과 비밀번호를 모두 입력해 주세요.", "error");
       return;
     }
 
-    const res = await chrome.runtime.sendMessage({
-      type: "completePortalAuth",
-      payload: { studentId, password, persistSession },
-    });
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "포털 로그인 확인 중...";
+    }
+    setFeedback(feedbackEl, "인천대 포털 로그인을 확인하고 있습니다...", "normal");
 
-    if (res?.success) {
-      if (feedbackEl) {
-        feedbackEl.textContent = persistSession
-          ? "브라우저 세션에 연동되었습니다."
-          : "이번 요청에 1회 사용하도록 설정되었습니다.";
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "completePortalAuth",
+        payload: { studentId, password, persistSession },
+      });
+
+      if (res?.success) {
+        if (pwInput) pwInput.value = "";
+        setFeedback(
+          feedbackEl,
+          persistSession
+            ? "브라우저 세션에 연동되었습니다."
+            : "이번 요청에 1회 사용하도록 설정되었습니다.",
+          "success",
+        );
+        await refreshStatus();
+        if (isAuthMode) {
+          window.close();
+        }
+      } else {
+        setFeedback(
+          feedbackEl,
+          res?.errorMessage || "연동 중 오류가 발생했습니다.",
+          "error",
+        );
       }
-      await refreshStatus();
-      if (isAuthMode) {
-        window.close();
+    } catch {
+      setFeedback(
+        feedbackEl,
+        "확장 프로그램과 통신하지 못했습니다. 다시 시도해 주세요.",
+        "error",
+      );
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "연동하고 계속하기";
       }
-    } else if (feedbackEl) {
-      feedbackEl.textContent = res?.errorMessage || "연동 중 오류가 발생했습니다.";
     }
   });
 
   clearBtn?.addEventListener("click", async () => {
-    const res = await chrome.runtime.sendMessage({ type: "deletePortalAccount" });
-    if (feedbackEl) {
-      feedbackEl.textContent = res?.success
-        ? "연동을 해제했습니다."
-        : "해제 중 오류가 발생했습니다.";
+    if (clearBtn) clearBtn.disabled = true;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "deletePortalAccount" });
+      setFeedback(
+        feedbackEl,
+        res?.success ? "연동을 해제했습니다." : "해제 중 오류가 발생했습니다.",
+        res?.success ? "success" : "error",
+      );
+      await refreshStatus();
+    } finally {
+      if (clearBtn) clearBtn.disabled = false;
     }
-    await refreshStatus();
   });
 });

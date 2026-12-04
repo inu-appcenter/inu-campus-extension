@@ -83,13 +83,17 @@ if (isExtensionContextValid()) {
   try {
     chrome.runtime.onMessage.addListener((message) => {
       if (!message || typeof message !== "object") return;
-      if (message.type === "portalAuthCompleted") {
+      if (
+        message.type === "portalAuthCompleted" ||
+        message.type === "portalSessionChanged"
+      ) {
         window.postMessage(
           {
             channel: INU_EXTENSION_BRIDGE_CHANNEL,
             direction: "ext-to-web",
-            type: "portalAuthCompleted",
-            success: Boolean(message.success),
+            type: message.type,
+            success:
+              message.success !== undefined ? Boolean(message.success) : true,
             data: message.data,
           },
           window.location.origin,

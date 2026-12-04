@@ -1,5 +1,6 @@
 import {
   captureErpSessionMetadataInPage,
+  classifyPortalError,
   ERP_HTTPS_ORIGIN,
   executeErpQueryInPage,
   isAllowedScraperUrl,
@@ -13,6 +14,7 @@ import {
   submitPortalLoginInPage,
   type ErpActionOptions,
   type ErpQueryExecutionResult,
+  type PortalCredentials,
   type PortalDriver,
 } from "@inu-appcenter/inu-action-core";
 import { ChromeSessionCredentialStore } from "./credentialStore";
@@ -114,6 +116,149 @@ async function readLastPortalAlert(tabId: number): Promise<string> {
 export class ChromePortalDriver implements PortalDriver {
   private inflightPromise: Promise<string> | null = null;
   private inflightKey: string | null = null;
+
+  async verifyPortalLogin(
+    creds: PortalCredentials,
+  ): Promise<
+    | { ok: true; studentId: string }
+    | { ok: false; errorCode: string; errorMessage: string }
+  > {
+    const studentId = creds.studentId?.trim() || "";
+    const password = creds.password?.trim() || "";
+    if (!studentId || !password) {
+      return {
+        ok: false,
+        errorCode: "INVALID_CREDENTIALS",
+        errorMessage: "학번과 비밀번호를 모두 입력해 주세요.",
+      };
+    }
+
+    const tab = await chrome.tabs.create({
+      url: PORTAL_LOGIN_URL,
+      active: false,
+    });
+    const tabId = tab.id;
+    if (tabId === undefined) {
+      return {
+        ok: false,
+        errorCode: "PORTAL_TAB_ERROR",
+        errorMessage: "포털 로그인 확인 탭을 생성하지 못했습니다.",
+      };
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let loginInjected = false;
+      let alertPollTimer: ReturnType<typeof setInterval> | null = null;
+
+      const cleanup = () => {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        if (alertPollTimer) {
+          clearInterval(alertPollTimer);
+          alertPollTimer = null;
+        }
+        chrome.webNavigation.onCompleted.removeListener(onCompleted);
+        chrome.tabs.onRemoved.removeListener(onTabRemoved);
+        chrome.tabs.remove(tabId).catch(() => {});
+      };
+
+      const finish = (
+        res:
+          | { ok: true; studentId: string }
+          | { ok: false; errorCode: string; errorMessage: string },
+      ) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(res);
+      };
+
+      const timeoutTimer = setTimeout(() => {
+        finish({
+          ok: false,
+          errorCode: "LOGIN_TIMEOUT",
+          errorMessage: "포털 로그인 확인 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.",
+        });
+      }, 20_000);
+
+      const onTabRemoved = (removedTabId: number) => {
+        if (removedTabId === tabId && !settled) {
+          finish({
+            ok: false,
+            errorCode: "AUTH_CANCELLED",
+            errorMessage: "포털 로그인 확인 중 탭이 닫혔습니다.",
+          });
+        }
+      };
+
+      const onCompleted = async (
+        details: chrome.webNavigation.WebNavigationFramedCallbackDetails,
+      ) => {
+        if (details.tabId !== tabId || details.frameId !== 0 || settled) return;
+        const url = details.url;
+
+        if (!isAllowedScraperUrl(url)) {
+          finish({
+            ok: false,
+            errorCode: "UNAUTHORIZED_TARGET",
+            errorMessage: "허가되지 않은 외부 도메인으로 이동했습니다.",
+          });
+          return;
+        }
+
+        if (isPortalLoginUrl(url)) {
+          if (loginInjected) return;
+          loginInjected = true;
+          try {
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              world: "MAIN",
+              func: submitPortalLoginInPage,
+              args: [studentId, password],
+            });
+            alertPollTimer = setInterval(async () => {
+              if (settled) return;
+              const alertText = await readLastPortalAlert(tabId);
+              if (alertText && isPortalLoginAlertMessage(alertText)) {
+                finish({
+                  ok: false,
+                  errorCode: classifyPortalError(alertText),
+                  errorMessage: alertText,
+                });
+              }
+            }, 500);
+          } catch (err) {
+            finish({
+              ok: false,
+              errorCode: "LOGIN_SCRIPT_ERROR",
+              errorMessage:
+                err instanceof Error ? err.message : "포털 로그인 확인에 실패했습니다.",
+            });
+          }
+          return;
+        }
+
+        if (isPortalReadyUrl(url)) {
+          let resolvedSid = studentId;
+          try {
+            const sidResults = await chrome.scripting.executeScript({
+              target: { tabId },
+              world: "MAIN",
+              func: readPortalStudentIdInPage,
+            });
+            const detected = String(sidResults[0]?.result || "").trim();
+            if (detected) resolvedSid = detected;
+          } catch {
+            // 입력된 학번 유지
+          }
+          finish({ ok: true, studentId: resolvedSid });
+        }
+      };
+
+      chrome.webNavigation.onCompleted.addListener(onCompleted);
+      chrome.tabs.onRemoved.addListener(onTabRemoved);
+    });
+  }
 
   async executeErpAction(options: ErpActionOptions): Promise<string> {
     const dedupeKey = `${options.creds?.studentId || "session"}:${options.actionId || "DEFAULT"}`;

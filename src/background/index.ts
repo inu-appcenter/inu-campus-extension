@@ -9,12 +9,13 @@ import {
 } from "@inu-appcenter/inu-action-core";
 import {
   ChromePortalDriver,
-  hasActivePortalBrowserSession,
 } from "./chromePortalDriver";
 import {
   ChromeSessionCredentialStore,
   ChromeSessionSecretStore,
+  IDLE_ALARM_NAME,
 } from "./credentialStore";
+import { sanitizePortalActionData } from "./ssvSanitizer";
 
 const EXTENSION_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 INU-Campus-Extension";
@@ -51,6 +52,7 @@ interface IncomingExtensionMessage {
 }
 
 let pendingAuthRequesterTabId: number | null = null;
+let pendingAuthWindowId: number | null = null;
 let pendingAuthResolve: ((res: { success: boolean; studentId?: string; cancelled?: boolean }) => void) | null = null;
 
 async function notifyRequesterTab(
@@ -69,6 +71,62 @@ async function notifyRequesterTab(
   }
 }
 
+async function broadcastSessionChanged(payload: {
+  linked: boolean;
+  studentId?: string;
+  expiresAt?: number | null;
+  reason?: string;
+}): Promise<void> {
+  try {
+    const tabs = await chrome.tabs.query({});
+    await Promise.all(
+      tabs.map((tab) =>
+        tab.id !== undefined
+          ? chrome.tabs
+              .sendMessage(tab.id, {
+                type: "portalSessionChanged",
+                data: payload,
+              })
+              .catch(() => {})
+          : Promise.resolve(),
+      ),
+    );
+  } catch {
+    // 탭 조회 실패 시 무시
+  }
+}
+
+try {
+  chrome.alarms?.onAlarm.addListener(async (alarm) => {
+    if (alarm.name !== IDLE_ALARM_NAME) return;
+    await ChromeSessionCredentialStore.clearCredentials();
+    await libraryAuthService.logout();
+    await lmsAuthService.logout();
+    await broadcastSessionChanged({
+      linked: false,
+      expiresAt: null,
+      reason: "expired",
+    });
+  });
+} catch {
+  // 테스트 등 alarms 미지원 환경 무시
+}
+
+try {
+  chrome.windows?.onRemoved.addListener((removedWindowId) => {
+    if (pendingAuthWindowId !== null && removedWindowId === pendingAuthWindowId) {
+      pendingAuthWindowId = null;
+      if (pendingAuthResolve) {
+        const resolveFn = pendingAuthResolve;
+        pendingAuthResolve = null;
+        resolveFn({ success: false, cancelled: true });
+      }
+    }
+  });
+} catch {
+  // 무시
+}
+
 async function handleExtensionMessage(
   msg: IncomingExtensionMessage,
   sender?: chrome.runtime.MessageSender,
@@ -83,6 +141,9 @@ async function handleExtensionMessage(
     case "checkPortalAccount": {
       const creds = await ChromeSessionCredentialStore.getCredentials();
       const studentId = creds?.studentId || "";
+      const expiresAt = creds?.studentId
+        ? await ChromeSessionCredentialStore.getSessionExpiry()
+        : null;
 
       return wrap({
         type: "checkPortalAccountResult",
@@ -90,6 +151,7 @@ async function handleExtensionMessage(
         data: {
           linked: Boolean(creds?.studentId),
           studentId,
+          expiresAt,
           authMode: creds?.studentId ? "session_credentials" : "none",
         },
       });
@@ -129,6 +191,11 @@ async function handleExtensionMessage(
         await ChromeSessionCredentialStore.clearCredentials();
         await libraryAuthService.logout();
         await lmsAuthService.logout();
+        await broadcastSessionChanged({
+          linked: false,
+          expiresAt: null,
+          reason: "manual",
+        });
         return wrap({
           type: "deletePortalAccountResult",
           success: true,
@@ -232,14 +299,16 @@ async function handleExtensionMessage(
           }, 180_000);
         });
 
-        await chrome.windows.create({
+        const created = await chrome.windows.create({
           url: authUrl,
           type: "popup",
           width: 380,
-          height: 540,
+          height: 580,
         });
+        pendingAuthWindowId = created?.id ?? null;
 
         const authResult = await resultPromise;
+        pendingAuthWindowId = null;
         return wrap({
           type: "openPortalAuthModalResult",
           success: authResult.success,
@@ -269,23 +338,44 @@ async function handleExtensionMessage(
         return wrap({
           type: "completePortalAuthResult",
           success: false,
+          errorCode: "INVALID_CREDENTIALS",
           errorMessage: "학번과 비밀번호를 모두 입력해 주세요.",
         });
       }
 
+      const verifyRes = await portalDriver.verifyPortalLogin({
+        studentId,
+        password,
+      });
+      if (!verifyRes.ok) {
+        return wrap({
+          type: "completePortalAuthResult",
+          success: false,
+          errorCode: verifyRes.errorCode,
+          errorMessage: verifyRes.errorMessage,
+        });
+      }
+
+      const verifiedStudentId = verifyRes.studentId || studentId;
+
       if (persistSession) {
         await ChromeSessionCredentialStore.saveCredentials({
-          studentId,
+          studentId: verifiedStudentId,
           password,
         });
       } else {
         ChromeSessionCredentialStore.setEphemeralCredentials({
-          studentId,
+          studentId: verifiedStudentId,
           password,
         });
       }
 
-      const completionPayload = { success: true, studentId };
+      const expiresAt = persistSession
+        ? await ChromeSessionCredentialStore.getSessionExpiry()
+        : null;
+
+      pendingAuthWindowId = null;
+      const completionPayload = { success: true, studentId: verifiedStudentId };
       if (pendingAuthResolve) {
         const resolveFn = pendingAuthResolve;
         pendingAuthResolve = null;
@@ -293,11 +383,22 @@ async function handleExtensionMessage(
       }
       await notifyRequesterTab(pendingAuthRequesterTabId, completionPayload);
       pendingAuthRequesterTabId = null;
+      await broadcastSessionChanged({
+        linked: true,
+        studentId: verifiedStudentId,
+        expiresAt,
+        reason: "linked",
+      });
 
       return wrap({
         type: "completePortalAuthResult",
         success: true,
-        data: { linked: true, studentId, persistSession },
+        data: {
+          linked: true,
+          studentId: verifiedStudentId,
+          persistSession,
+          expiresAt,
+        },
       });
     }
 
@@ -349,14 +450,69 @@ async function handleExtensionMessage(
           throw new Error("instruction 파라미터가 누락되었습니다.");
         }
         const actionResult = await executeAgentAction(instruction);
-        ChromeSessionCredentialStore.consumeEphemeralIfPresent();
+        const consumedEphemeral =
+          ChromeSessionCredentialStore.consumeEphemeralIfPresent();
+
+        if (!actionResult.success) {
+          const classified = actionResult.errorMessage
+            ? classifyPortalError(actionResult.errorMessage)
+            : actionResult.errorCode;
+          if (classified === "INVALID_CREDENTIALS") {
+            await ChromeSessionCredentialStore.clearCredentials();
+            await broadcastSessionChanged({
+              linked: false,
+              expiresAt: null,
+              reason: "auth_failed",
+            });
+          } else if (consumedEphemeral) {
+            await broadcastSessionChanged({
+              linked: false,
+              expiresAt: null,
+              reason: "ephemeral_consumed",
+            });
+          }
+          return wrap({
+            type: "executeAgentActionResult",
+            success: false,
+            data: actionResult.data,
+            errorCode: actionResult.errorCode || classified,
+            errorMessage: actionResult.errorMessage,
+          });
+        }
+
+        const actionId =
+          instruction.actionId || instruction.action_id || "";
+        const sanitized = sanitizePortalActionData(actionId, actionResult.data);
+        if (!sanitized.ok) {
+          if (consumedEphemeral) {
+            await broadcastSessionChanged({
+              linked: false,
+              expiresAt: null,
+              reason: "ephemeral_consumed",
+            });
+          }
+          return wrap({
+            type: "executeAgentActionResult",
+            success: false,
+            errorCode: sanitized.errorCode,
+            errorMessage: sanitized.errorMessage,
+          });
+        }
+
+        if (consumedEphemeral) {
+          await broadcastSessionChanged({
+            linked: false,
+            expiresAt: null,
+            reason: "ephemeral_consumed",
+          });
+        } else {
+          await ChromeSessionCredentialStore.touchSession();
+        }
+
         return wrap({
           type: "executeAgentActionResult",
-          success: actionResult.success,
-          data:
-            actionResult.data !== undefined ? actionResult.data : actionResult,
-          errorCode: actionResult.errorCode,
-          errorMessage: actionResult.errorMessage,
+          success: true,
+          data: sanitized.data !== undefined ? sanitized.data : actionResult,
         });
       } catch (err: unknown) {
         ChromeSessionCredentialStore.consumeEphemeralIfPresent();
@@ -373,6 +529,9 @@ async function handleExtensionMessage(
     case "getExtensionStatus": {
       const creds = await ChromeSessionCredentialStore.getCredentials();
       const studentId = creds?.studentId || "";
+      const expiresAt = creds?.studentId
+        ? await ChromeSessionCredentialStore.getSessionExpiry()
+        : null;
       return wrap({
         type: "getExtensionStatusResult",
         success: true,
@@ -380,6 +539,7 @@ async function handleExtensionMessage(
           linked: Boolean(creds?.studentId),
           hasCredentials: Boolean(creds?.studentId),
           studentId,
+          expiresAt,
         },
       });
     }

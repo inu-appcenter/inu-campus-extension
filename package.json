@@ -1,6 +1,6 @@
 {
   "name": "inu-campus-extension",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "PC 브라우저용 인천대학교 포털·이러닝·도서관 공용 로컬 연동 Chrome Extension (Manifest V3)",
   "private": true,
   "type": "module",

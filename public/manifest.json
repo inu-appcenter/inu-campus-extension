@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "인천대 서비스 연동 도우미",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "PC 브라우저의 INTIP·UNIDorm·INU 에이전트 웹에서 인천대학교 포털·이러닝·도서관 정보를 로컬 브라우저 세션으로 조회할 수 있게 연결합니다.",
   "icons": {
     "16": "icons/icon16.png",
@@ -13,7 +13,8 @@
     "scripting",
     "storage",
     "cookies",
-    "webNavigation"
+    "webNavigation",
+    "alarms"
   ],
   "host_permissions": [
     "http://portal.inu.ac.kr/*",
@@ -39,11 +40,12 @@
   "content_scripts": [
     {
       "matches": [
+        "https://inu-agent.inuappcenter.kr/*",
+        "https://intip.inuappcenter.kr/*",
+        "https://portal.inuappcenter.kr/*",
         "https://unidorm.inuappcenter.kr/*",
         "https://unidorm-dev.inuappcenter.kr/*",
-        "https://*.inuappcenter.kr/*",
         "https://unidorm-test.pages.dev/*",
-        "https://*.unidorm-test.pages.dev/*",
         "http://localhost:3000/*",
         "http://localhost:5173/*",
         "http://127.0.0.1:5173/*"
