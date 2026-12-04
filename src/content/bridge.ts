@@ -18,8 +18,46 @@ function isSupportedChannel(channel: unknown): channel is string {
   );
 }
 
+function isExtensionContextValid(): boolean {
+  try {
+    return typeof chrome !== "undefined" && Boolean(chrome.runtime?.id);
+  } catch {
+    return false;
+  }
+}
+
+function getSafeExtensionVersion(): string {
+  if (!isExtensionContextValid()) return "0.0.0";
+  try {
+    return chrome.runtime.getManifest().version;
+  } catch {
+    return "0.0.0";
+  }
+}
+
+function postInvalidatedResponse(
+  replyChannel: string,
+  type: string,
+  requestId?: string,
+): void {
+  window.postMessage(
+    {
+      channel: replyChannel,
+      direction: "ext-to-web",
+      type: `${type}Result`,
+      requestId,
+      success: false,
+      errorCode: "EXTENSION_CONTEXT_INVALIDATED",
+      errorMessage:
+        "확장 프로그램이 업데이트되었습니다. 페이지를 새로고침(F5)해 주세요.",
+    },
+    window.location.origin,
+  );
+}
+
 function markExtensionReady(): void {
-  const version = chrome.runtime.getManifest().version;
+  if (!isExtensionContextValid()) return;
+  const version = getSafeExtensionVersion();
   const root = document.documentElement;
   if (root) {
     root.dataset.inuCampusExtension = "1";
@@ -41,22 +79,27 @@ if (document.readyState === "loading") {
   window.addEventListener("DOMContentLoaded", markExtensionReady, { once: true });
 }
 
-// Background에서 온디맨드 인증 완료 등을 현재 웹 탭으로 알릴 때 브로드캐스트
-chrome.runtime.onMessage.addListener((message) => {
-  if (!message || typeof message !== "object") return;
-  if (message.type === "portalAuthCompleted") {
-    window.postMessage(
-      {
-        channel: INU_EXTENSION_BRIDGE_CHANNEL,
-        direction: "ext-to-web",
-        type: "portalAuthCompleted",
-        success: Boolean(message.success),
-        data: message.data,
-      },
-      window.location.origin,
-    );
+if (isExtensionContextValid()) {
+  try {
+    chrome.runtime.onMessage.addListener((message) => {
+      if (!message || typeof message !== "object") return;
+      if (message.type === "portalAuthCompleted") {
+        window.postMessage(
+          {
+            channel: INU_EXTENSION_BRIDGE_CHANNEL,
+            direction: "ext-to-web",
+            type: "portalAuthCompleted",
+            success: Boolean(message.success),
+            data: message.data,
+          },
+          window.location.origin,
+        );
+      }
+    });
+  } catch {
+    // 컨텍스트 무효화 시 무시
   }
-});
+}
 
 window.addEventListener("message", (event: MessageEvent) => {
   if (event.source !== window) return;
@@ -75,6 +118,11 @@ window.addEventListener("message", (event: MessageEvent) => {
 
   const replyChannel = data.channel;
 
+  if (!isExtensionContextValid()) {
+    postInvalidatedResponse(replyChannel, data.type, data.requestId);
+    return;
+  }
+
   // Ping 요청은 Service Worker를 깨우지 않고 즉시 응답
   if (data.type === "ping") {
     window.postMessage(
@@ -86,7 +134,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         success: true,
         data: {
           installed: true,
-          version: chrome.runtime.getManifest().version,
+          version: getSafeExtensionVersion(),
         },
       },
       window.location.origin,
@@ -94,45 +142,49 @@ window.addEventListener("message", (event: MessageEvent) => {
     return;
   }
 
-  chrome.runtime.sendMessage(
-    {
-      type: data.type,
-      requestId: data.requestId,
-      payload: data.payload,
-    },
-    (response) => {
-      const runtimeError = chrome.runtime.lastError;
-      if (runtimeError) {
+  try {
+    chrome.runtime.sendMessage(
+      {
+        type: data.type,
+        requestId: data.requestId,
+        payload: data.payload,
+      },
+      (response) => {
+        const runtimeError = chrome.runtime.lastError;
+        if (runtimeError) {
+          window.postMessage(
+            {
+              channel: replyChannel,
+              direction: "ext-to-web",
+              type: `${data.type}Result`,
+              requestId: data.requestId,
+              success: false,
+              errorCode: "EXTENSION_RUNTIME_ERROR",
+              errorMessage:
+                runtimeError.message || "확장 프로그램 통신 중 오류가 발생했습니다.",
+            },
+            window.location.origin,
+          );
+          return;
+        }
+
         window.postMessage(
           {
             channel: replyChannel,
             direction: "ext-to-web",
-            type: `${data.type}Result`,
-            requestId: data.requestId,
-            success: false,
-            errorCode: "EXTENSION_RUNTIME_ERROR",
-            errorMessage:
-              runtimeError.message || "확장 프로그램 통신 중 오류가 발생했습니다.",
+            ...(response || {
+              type: `${data.type}Result`,
+              success: false,
+              errorCode: "EMPTY_RESPONSE",
+              errorMessage: "확장 프로그램으로부터 응답을 받지 못했습니다.",
+            }),
+            ...(data.requestId ? { requestId: data.requestId } : {}),
           },
           window.location.origin,
         );
-        return;
-      }
-
-      window.postMessage(
-        {
-          channel: replyChannel,
-          direction: "ext-to-web",
-          ...(response || {
-            type: `${data.type}Result`,
-            success: false,
-            errorCode: "EMPTY_RESPONSE",
-            errorMessage: "확장 프로그램으로부터 응답을 받지 못했습니다.",
-          }),
-          ...(data.requestId ? { requestId: data.requestId } : {}),
-        },
-        window.location.origin,
-      );
-    },
-  );
+      },
+    );
+  } catch {
+    postInvalidatedResponse(replyChannel, data.type, data.requestId);
+  }
 });
