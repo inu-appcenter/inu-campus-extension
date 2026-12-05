@@ -6,7 +6,7 @@ import type { BrowserSnapshotLink, BrowserSnapshotResult } from "@inu-appcenter/
  */
 export function extractPageSnapshotInPage(
   maxChars = 6000,
-  maxLinks = 30,
+  maxLinks = 60,
 ): BrowserSnapshotResult {
   const currentUrl = window.location.href;
   const title = (document.title || "").replace(/\s+/g, " ").trim();
@@ -40,10 +40,12 @@ export function extractPageSnapshotInPage(
     };
   }
 
-  // Redact obvious personal identifiers (RRN, mobile phone numbers) before leaving the browser
+  // Redact obvious personal identifiers (RRN, mobile phone numbers, student IDs, header greetings) before leaving the browser
   const redactedText = bodyTextNorm
     .replace(/\b\d{6}-[1-4]\d{6}\b/g, "[주민등록번호 마스킹]")
-    .replace(/\b01[016789]-?\d{3,4}-?\d{4}\b/g, "[연락처 마스킹]");
+    .replace(/\b01[016789]-?\d{3,4}-?\d{4}\b/g, "[연락처 마스킹]")
+    .replace(/([가-힣]{2,4})\s*(?:\([^)]{1,15}\))?\s*님(?=\s*(?:환영|안녕|로그아웃|마이페이지|\||$))/g, "[사용자]님")
+    .replace(/\b(?:19|20)\d{7}\b/g, "[학번 마스킹]");
 
   const cappedText =
     redactedText.length > maxChars

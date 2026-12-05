@@ -606,7 +606,7 @@ export class ChromePortalDriver implements PortalDriver {
           return;
         }
 
-        await delay(600);
+        await delay(1500);
         if (settled) return;
 
         try {
@@ -614,7 +614,7 @@ export class ChromePortalDriver implements PortalDriver {
             target: { tabId },
             world: "MAIN",
             func: extractPageSnapshotInPage,
-            args: [6000, 30],
+            args: [6000, 60],
           });
           const snapshot = results[0]?.result as
             | BrowserSnapshotResult

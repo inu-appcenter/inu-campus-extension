@@ -13,7 +13,7 @@ describe("Chrome Extension BROWSER_SNAPSHOT", () => {
       title: "STARinU  학생역량관리시스템",
       body: {
         innerText:
-          "모집 중 비교과: AI 데이터 분석 부트캠프\n담당자 연락처: 010-1234-5678\n주민번호: 990101-1234567",
+          "배현준(202001518)님 환영합니다\n모집 중 비교과: AI 데이터 분석 부트캠프\n담당자 연락처: 010-1234-5678\n주민번호: 990101-1234567",
       },
       querySelector: vi.fn().mockReturnValue(null),
       querySelectorAll: vi.fn().mockReturnValue([
@@ -43,6 +43,9 @@ describe("Chrome Extension BROWSER_SNAPSHOT", () => {
     expect(snapshot.text).toContain("AI 데이터 분석 부트캠프");
     expect(snapshot.text).not.toContain("010-1234-5678");
     expect(snapshot.text).not.toContain("990101-1234567");
+    expect(snapshot.text).not.toContain("202001518");
+    expect(snapshot.text).not.toContain("배현준");
+    expect(snapshot.text).toContain("[사용자]님");
     expect(snapshot.text).toContain("[연락처 마스킹]");
     expect(snapshot.text).toContain("[주민등록번호 마스킹]");
     expect(snapshot.links).toEqual([
