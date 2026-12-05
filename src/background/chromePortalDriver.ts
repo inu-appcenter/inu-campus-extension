@@ -24,6 +24,9 @@ import { ChromeSessionCredentialStore } from "./credentialStore";
 import { extractPageSnapshotInPage } from "./pageSnapshotScript";
 
 const ERP_HTTPS_SSO_URL = `${ERP_HTTPS_ORIGIN}/com/SsoCtr/initPageWork.do?loginGbn=sso`;
+const STARINU_SSO_CALLBACK_URL =
+  "https://starinu.inu.ac.kr/common/user/ssoLogin.do?ssoGb=STARlnU";
+const STARINU_SSO_LOGIN_URL = `${PORTAL_LOGIN_URL}?redirectUrl=${STARINU_SSO_CALLBACK_URL}`;
 
 type ScrapeStep = "LOGIN" | "ERP_REDIRECT" | "ERP_QUERY";
 
@@ -515,6 +518,7 @@ export class ChromePortalDriver implements PortalDriver {
     return new Promise((resolve, reject) => {
       let settled = false;
       let loginSubmitted = false;
+      let ssoRedirectInitiated = false;
       let redirectedBackAfterLogin = false;
 
       const cleanup = () => {
@@ -562,6 +566,13 @@ export class ChromePortalDriver implements PortalDriver {
           finishReject(new Error("허용되지 않은 외부 도메인으로 이동했습니다."));
           return;
         }
+        if (
+          !isPortalLoginUrl(url) &&
+          (new URL(url).pathname.includes("/common/user/ssoLogin.do") ||
+            new URL(url).pathname.includes("/enpass/login"))
+        ) {
+          return;
+        }
 
         if (isPortalLoginUrl(url)) {
           if (!options.creds || loginSubmitted) {
@@ -596,10 +607,26 @@ export class ChromePortalDriver implements PortalDriver {
         }
 
         if (
-          loginSubmitted &&
+          (loginSubmitted || ssoRedirectInitiated) &&
           !redirectedBackAfterLogin &&
           isPortalReadyUrl(url) &&
           url !== options.url
+        ) {
+          redirectedBackAfterLogin = true;
+          const isStarinu =
+            options.authDomain === "STARINU" ||
+            options.url.includes("starinu.inu.ac.kr");
+          await chrome.tabs.update(tabId, {
+            url: isStarinu ? STARINU_SSO_CALLBACK_URL : options.url,
+          });
+          return;
+        }
+
+        if (
+          (loginSubmitted || ssoRedirectInitiated) &&
+          !redirectedBackAfterLogin &&
+          url.includes("starinu.inu.ac.kr/index.do") &&
+          !options.url.includes("starinu.inu.ac.kr/index.do")
         ) {
           redirectedBackAfterLogin = true;
           await chrome.tabs.update(tabId, { url: options.url });
@@ -621,6 +648,16 @@ export class ChromePortalDriver implements PortalDriver {
             | undefined;
           if (!snapshot) {
             finishReject(new Error("페이지 스냅샷을 추출하지 못했습니다."));
+            return;
+          }
+          if (snapshot.authRequired && options.creds && !ssoRedirectInitiated && !loginSubmitted) {
+            ssoRedirectInitiated = true;
+            const ssoUrl =
+              options.authDomain === "STARINU" ||
+              options.url.includes("starinu.inu.ac.kr")
+                ? STARINU_SSO_LOGIN_URL
+                : PORTAL_LOGIN_URL;
+            await chrome.tabs.update(tabId, { url: ssoUrl });
             return;
           }
           finishResolve(snapshot);
