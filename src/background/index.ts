@@ -283,6 +283,18 @@ async function handleExtensionMessage(
 
     case "openPortalAuthModal": {
       try {
+        const existingCreds = await ChromeSessionCredentialStore.getCredentials();
+        if (existingCreds?.studentId) {
+          return wrap({
+            type: "openPortalAuthModalResult",
+            success: true,
+            data: {
+              success: true,
+              studentId: existingCreds.studentId,
+              alreadyLinked: true,
+            },
+          });
+        }
         pendingAuthRequesterTabId = sender?.tab?.id ?? null;
         const authUrl = chrome.runtime.getURL("popup.html?mode=auth");
         const resultPromise = new Promise<{

@@ -10,7 +10,38 @@ export function extractPageSnapshotInPage(
 ): BrowserSnapshotResult {
   const currentUrl = window.location.href;
   const title = (document.title || "").replace(/\s+/g, " ").trim();
-  const bodyTextRaw = document.body?.innerText || "";
+  const textChunks: string[] = [];
+  if (document.body?.innerText) {
+    textChunks.push(document.body.innerText);
+  }
+  const collectedAnchors: Element[] = Array.from(
+    document.querySelectorAll("a[href]"),
+  );
+
+  // Include same-origin iframe content and links (used by legacy university portals such as STARinU)
+  try {
+    const iframes = Array.from(document.querySelectorAll("iframe"));
+    for (const frame of iframes) {
+      try {
+        const frameDoc =
+          (frame as HTMLIFrameElement).contentDocument ||
+          (frame as HTMLIFrameElement).contentWindow?.document;
+        if (!frameDoc) continue;
+        if (frameDoc.body?.innerText) {
+          textChunks.push(frameDoc.body.innerText);
+        }
+        collectedAnchors.push(
+          ...Array.from(frameDoc.querySelectorAll("a[href]")),
+        );
+      } catch {
+        // cross-origin iframe ignored
+      }
+    }
+  } catch {
+    // ignore if querySelectorAll("iframe") unavailable in minimal test mocks
+  }
+
+  const bodyTextRaw = textChunks.join("\n");
   const bodyTextNorm = bodyTextRaw
     .split(/\r?\n/)
     .map((line) => line.replace(/[ \t]+/g, " ").trim())
@@ -54,7 +85,7 @@ export function extractPageSnapshotInPage(
 
   const links: BrowserSnapshotLink[] = [];
   const seen = new Set<string>();
-  const anchors = Array.from(document.querySelectorAll("a[href]"));
+  const anchors = collectedAnchors;
   for (const a of anchors) {
     if (links.length >= maxLinks) break;
     const rawHref = (a.getAttribute("href") || "").trim();
