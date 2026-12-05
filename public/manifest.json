@@ -22,7 +22,9 @@
     "http://erp.inu.ac.kr/*",
     "https://erp.inu.ac.kr/*",
     "https://lms.inu.ac.kr/*",
-    "https://lib.inu.ac.kr/*"
+    "https://lib.inu.ac.kr/*",
+    "https://starinu.inu.ac.kr/*",
+    "https://*.inu.ac.kr/*"
   ],
   "background": {
     "service_worker": "background.js",
