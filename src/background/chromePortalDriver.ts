@@ -3,6 +3,7 @@ import {
   classifyPortalError,
   ERP_HTTPS_ORIGIN,
   executeErpQueryInPage,
+  isAllowedInuBrowseUrl,
   isAllowedScraperUrl,
   isHttpsErpDocument,
   isPortalLoginAlertMessage,
@@ -12,12 +13,15 @@ import {
   readPortalStudentIdInPage,
   SCRAPE_TIMEOUT_MS,
   submitPortalLoginInPage,
+  type BrowserSnapshotOptions,
+  type BrowserSnapshotResult,
   type ErpActionOptions,
   type ErpQueryExecutionResult,
   type PortalCredentials,
   type PortalDriver,
 } from "@inu-appcenter/inu-action-core";
 import { ChromeSessionCredentialStore } from "./credentialStore";
+import { extractPageSnapshotInPage } from "./pageSnapshotScript";
 
 const ERP_HTTPS_SSO_URL = `${ERP_HTTPS_ORIGIN}/com/SsoCtr/initPageWork.do?loginGbn=sso`;
 
@@ -483,6 +487,152 @@ export class ChromePortalDriver implements PortalDriver {
       };
 
       chrome.webNavigation.onCommitted.addListener(onCommitted);
+      chrome.webNavigation.onCompleted.addListener(onCompleted);
+      chrome.tabs.onRemoved.addListener(onTabRemoved);
+    });
+  }
+
+  /**
+   * 백그라운드 비활성 탭으로 인천대학교 공식 페이지를 열어 텍스트·링크 스냅샷을 추출합니다.
+   * 포털 통합 로그인(SSO) 벽을 만나면 저장된 자격증명으로 1회 로그인을 시도한 뒤 원래 URL로 복귀합니다.
+   */
+  async captureBrowserSnapshot(
+    options: BrowserSnapshotOptions,
+  ): Promise<BrowserSnapshotResult> {
+    if (!isAllowedInuBrowseUrl(options.url)) {
+      throw new Error("인천대학교 공식 도메인(*.inu.ac.kr)만 탐색할 수 있습니다.");
+    }
+
+    const tab = await chrome.tabs.create({
+      url: options.url,
+      active: false,
+    });
+    const tabId = tab.id;
+    if (tabId === undefined) {
+      throw new Error("백그라운드 탐색 탭을 생성하지 못했습니다.");
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let loginSubmitted = false;
+      let redirectedBackAfterLogin = false;
+
+      const cleanup = () => {
+        clearTimeout(timeoutId);
+        chrome.webNavigation.onCompleted.removeListener(onCompleted);
+        chrome.tabs.onRemoved.removeListener(onTabRemoved);
+        chrome.tabs.remove(tabId).catch(() => {});
+      };
+
+      const finishResolve = (result: BrowserSnapshotResult) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+
+      const finishReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      const timeoutId = setTimeout(() => {
+        finishReject(new Error("페이지 탐색 시간이 초과되었습니다."));
+      }, SCRAPE_TIMEOUT_MS);
+
+      const onTabRemoved = (removedTabId: number) => {
+        if (removedTabId === tabId && !settled) {
+          finishReject(new Error("백그라운드 탐색 탭이 닫혔습니다."));
+        }
+      };
+
+      const onCompleted = async (
+        details: chrome.webNavigation.WebNavigationFramedCallbackDetails,
+      ) => {
+        if (settled || details.tabId !== tabId || details.frameId !== 0) {
+          return;
+        }
+        const url = details.url || "";
+        if (!url || url.startsWith("about:") || url.startsWith("data:")) {
+          return;
+        }
+        if (!isAllowedInuBrowseUrl(url)) {
+          finishReject(new Error("허용되지 않은 외부 도메인으로 이동했습니다."));
+          return;
+        }
+
+        if (isPortalLoginUrl(url)) {
+          if (!options.creds || loginSubmitted) {
+            finishResolve({
+              url,
+              title: "인천대학교 통합로그인",
+              text: "",
+              links: [],
+              authRequired: true,
+            });
+            return;
+          }
+
+          loginSubmitted = true;
+          try {
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              world: "MAIN",
+              func: submitPortalLoginInPage,
+              args: [options.creds.studentId, options.creds.password],
+            });
+          } catch {
+            finishResolve({
+              url,
+              title: "인천대학교 통합로그인",
+              text: "",
+              links: [],
+              authRequired: true,
+            });
+          }
+          return;
+        }
+
+        if (
+          loginSubmitted &&
+          !redirectedBackAfterLogin &&
+          isPortalReadyUrl(url) &&
+          url !== options.url
+        ) {
+          redirectedBackAfterLogin = true;
+          await chrome.tabs.update(tabId, { url: options.url });
+          return;
+        }
+
+        await delay(600);
+        if (settled) return;
+
+        try {
+          const results = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: "MAIN",
+            func: extractPageSnapshotInPage,
+            args: [6000, 30],
+          });
+          const snapshot = results[0]?.result as
+            | BrowserSnapshotResult
+            | undefined;
+          if (!snapshot) {
+            finishReject(new Error("페이지 스냅샷을 추출하지 못했습니다."));
+            return;
+          }
+          finishResolve(snapshot);
+        } catch (err) {
+          finishReject(
+            err instanceof Error
+              ? err
+              : new Error("페이지 스냅샷 스크립트 실행 실패"),
+          );
+        }
+      };
+
       chrome.webNavigation.onCompleted.addListener(onCompleted);
       chrome.tabs.onRemoved.addListener(onTabRemoved);
     });
