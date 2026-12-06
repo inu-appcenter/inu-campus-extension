@@ -220,18 +220,9 @@ async function getSessionTab(tabKey: string): Promise<AgentBrowserSession | null
 
 async function createSessionTab(tabKey: string): Promise<AgentBrowserSession> {
   await cleanupIdleAgentBrowsers();
-  let session: AgentBrowserSession;
-  try {
-    const win = await chrome.windows.create({ url: BOOTSTRAP_URL, focused: false, state: "minimized", type: "normal" });
-    const tabId = win?.tabs?.[0]?.id;
-    if (tabId === undefined) throw new Error("no tab");
-    session = { tabId, windowId: win.id ?? null, lastUsed: Date.now() };
-  } catch {
-    // 창을 만들 수 없는 환경이면 현재 창의 비활성 탭으로 대신한다
-    const tab = await chrome.tabs.create({ url: BOOTSTRAP_URL, active: false });
-    if (tab.id === undefined) throw new Error("에이전트 브라우저 탭을 만들지 못했습니다.");
-    session = { tabId: tab.id, windowId: null, lastUsed: Date.now() };
-  }
+  const tab = await chrome.tabs.create({ url: BOOTSTRAP_URL, active: false });
+  if (tab.id === undefined) throw new Error("에이전트 브라우저 탭을 만들지 못했습니다.");
+  const session: AgentBrowserSession = { tabId: tab.id, windowId: null, lastUsed: Date.now() };
   await runAndWait(session.tabId, async () => undefined, true).catch(() => undefined);
   await markWindow(session.tabId);
   const sessions = await loadSessions();
