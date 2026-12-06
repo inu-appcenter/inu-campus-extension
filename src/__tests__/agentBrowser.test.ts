@@ -81,6 +81,22 @@ describe("agent page scripts", () => {
     expect((document.querySelector('a[href="/pgm/1.do"]') as HTMLAnchorElement).target).toBe("_self");
   });
 
+  it("includes consent checkboxes hidden behind a styled label and toggles them", () => {
+    document.body.innerHTML = `
+      <div id="contents">
+        <label class="check"><input type="checkbox" id="pinfoChk" name="pinfoUseYn" value="Y" style="display:none"><span class="ico"></span><span>개인정보 이용약관 동의서에 동의합니다.</span></label>
+        <label style="display:none"><input type="checkbox" name="hiddenOpt" style="display:none">숨은 항목</label>
+        <a href="#" id="survSaveBtn">신청</a>
+      </div>`;
+    const snap = snapshotAgentPageInPage();
+    expect(snap.elements.map((e) => `${e.ref}:${e.kind}:${e.name}`)).toEqual([
+      "e1:checkbox:개인정보 이용약관 동의서에 동의합니다.",
+      "e2:link:신청",
+    ]);
+    expect(performAgentOpInPage("click", "e1", null, null, false, false).ok).toBe(true);
+    expect((document.getElementById("pinfoChk") as HTMLInputElement).checked).toBe(true);
+  });
+
   it("reports stale refs", () => {
     snapshotAgentPageInPage();
     const res = performAgentOpInPage("click", "e99", null, null, false, false);
