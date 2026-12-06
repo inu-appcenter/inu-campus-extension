@@ -179,6 +179,13 @@ interface SsvEnvelope {
   ssv: string;
   commonCodes: string;
   departments: Record<string, string>;
+  semesterGradesSsv?: string;
+  courseGradesSsv?: string;
+  creditSummarySsv?: string;
+  scholarshipSsv?: string;
+  graduationSsv?: string;
+  yy?: string;
+  tmGbn?: string;
 }
 
 function extractSsvEnvelope(rawData: unknown): SsvEnvelope | null {
@@ -202,15 +209,32 @@ function extractSsvEnvelope(rawData: unknown): SsvEnvelope | null {
 
   if (rawData && typeof rawData === "object") {
     const obj = rawData as Record<string, unknown>;
-    const candidate = obj.timetableSsv ?? obj.ssv ?? obj.rawSsv;
+    const candidate =
+      obj.timetableSsv ??
+      obj.ssv ??
+      obj.rawSsv ??
+      obj.semesterGradesSsv ??
+      obj.courseGradesSsv ??
+      obj.creditSummarySsv ??
+      obj.scholarshipSsv ??
+      obj.graduationSsv;
     if (typeof candidate === "string") {
       return {
-        ssv: candidate,
+        ssv: typeof (obj.timetableSsv ?? obj.ssv ?? obj.rawSsv) === "string"
+          ? String(obj.timetableSsv ?? obj.ssv ?? obj.rawSsv)
+          : candidate,
         commonCodes: typeof obj.commonCodes === "string" ? obj.commonCodes : "",
         departments:
           obj.departments && typeof obj.departments === "object"
             ? (obj.departments as Record<string, string>)
             : {},
+        semesterGradesSsv: typeof obj.semesterGradesSsv === "string" ? obj.semesterGradesSsv : undefined,
+        courseGradesSsv: typeof obj.courseGradesSsv === "string" ? obj.courseGradesSsv : undefined,
+        creditSummarySsv: typeof obj.creditSummarySsv === "string" ? obj.creditSummarySsv : undefined,
+        scholarshipSsv: typeof obj.scholarshipSsv === "string" ? obj.scholarshipSsv : undefined,
+        graduationSsv: typeof obj.graduationSsv === "string" ? obj.graduationSsv : undefined,
+        yy: obj.yy != null ? String(obj.yy) : undefined,
+        tmGbn: obj.tmGbn != null ? String(obj.tmGbn) : undefined,
       };
     }
   }
@@ -287,6 +311,58 @@ export type SanitizedPortalResult =
   | { ok: true; data: unknown }
   | { ok: false; errorCode: string; errorMessage: string };
 
+const PII_ROW_KEYS = new Set([
+  "_RowType_",
+  "stuno",
+  "korNm",
+  "rrn",
+  "resNo",
+  "tel",
+  "hpNo",
+  "phone",
+  "email",
+  "addr",
+]);
+
+function formatTmGbn(tmGbn: string): string {
+  switch (tmGbn.trim()) {
+    case "10":
+      return "1학기";
+    case "20":
+      return "2학기";
+    case "30":
+      return "여름학기";
+    case "40":
+      return "겨울학기";
+    default:
+      return tmGbn ? `${tmGbn}학기` : "";
+  }
+}
+
+function parseFirstDatasetRows(ssv: string): Record<string, string>[] {
+  if (!ssv) return [];
+  for (const rec of ssv.split(RECORD_SEPARATOR)) {
+    if (rec.startsWith("Dataset:")) {
+      const dsName = rec.slice("Dataset:".length).trim();
+      if (dsName) {
+        const rows = parseSsvRows(ssv, dsName);
+        if (rows.length > 0) return rows;
+      }
+    }
+  }
+  return [];
+}
+
+function stripRowPii(row: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (PII_ROW_KEYS.has(k)) continue;
+    const trimmed = v?.trim();
+    if (trimmed) clean[k] = trimmed;
+  }
+  return clean;
+}
+
 /**
  * Chrome Extension `executeAgentAction` 응답에서 원본 SSV 평문 PII(주민번호, 연락처, 실명, 전체 학번 등)를
  * 브라우저 내부에서 파싱·제거하고 비식별 학사 지표만 반환합니다.
@@ -300,7 +376,112 @@ export function sanitizePortalActionData(
     return { ok: true, data: rawData };
   }
 
-  const { ssv, commonCodes, departments } = envelope;
+  const {
+    ssv,
+    commonCodes,
+    departments,
+    semesterGradesSsv = "",
+    courseGradesSsv = "",
+    creditSummarySsv = "",
+    graduationSsv = "",
+    yy = "",
+    tmGbn = "",
+  } = envelope;
+  const lowerActionId = actionId.toLowerCase();
+
+  const isGradeAction =
+    lowerActionId.includes("grade_report") ||
+    lowerActionId.includes("semester_grades") ||
+    lowerActionId.includes("full_academic_record");
+
+  if (isGradeAction) {
+    const hasValidSem = Boolean(semesterGradesSsv && semesterGradesSsv.includes("ErrorCode:int=0"));
+    const hasValidCrs = Boolean(courseGradesSsv && courseGradesSsv.includes("ErrorCode:int=0"));
+    const hasValidCredit = Boolean(creditSummarySsv && creditSummarySsv.includes("ErrorCode:int=0"));
+    if (!hasValidSem && !hasValidCrs && !hasValidCredit) {
+      return {
+        ok: false,
+        errorCode: "SESSION_EXPIRED",
+        errorMessage:
+          "포털 ERP 세션이 만료되었거나 성적 데이터를 불러오지 못했습니다. 다시 시도하거나 포털을 재연동해 주세요.",
+      };
+    }
+
+    const semesterGrades = hasValidSem
+      ? parseSsvRows(semesterGradesSsv, "DS_SCOR400V").map((r) => {
+          const rYy = (r.yy || "").trim();
+          const rTm = (r.tmGbn || "").trim();
+          return {
+            year: rYy,
+            semester: rTm,
+            semesterName: `${rYy}년 ${formatTmGbn(rTm)}`.trim(),
+            appliedCredits: (r.aplyHp || "0").trim(),
+            acquiredCredits: (r.acqHp || "0").trim(),
+            averageScore: (r.avgMrks || "0.0").trim(),
+            cumulativeAverageScore: (r.sumMrksAvg || "0.0").trim(),
+            rank: (r.totRank || "").trim(),
+          };
+        })
+      : [];
+
+    const courseGrades = hasValidCrs
+      ? parseSsvRows(courseGradesSsv, "DS_SCOR300V1")
+          .filter((r) => Boolean((r.scNm || "").trim()))
+          .map((r) => {
+            const rYy = (r.yy || "").trim();
+            const rTm = (r.tmGbn || "").trim();
+            return {
+              year: rYy,
+              semester: rTm,
+              semesterName: `${rYy}년 ${formatTmGbn(rTm)}`.trim(),
+              courseCode: (r.scCd || "").trim(),
+              courseName: (r.scNm || "").trim(),
+              credits: (r.hp || "0").trim(),
+              grade: (r.mrksGrdGbn || "").trim(),
+              score: (r.mrks || "").replace(NULL_MARKER, "").trim(),
+              isExcluded: (r.mrksDipsYn || "").trim() === "1",
+            };
+          })
+      : [];
+
+    const creditSummary: Record<string, string> = {};
+    if (hasValidCredit) {
+      let cRows = parseSsvRows(creditSummarySsv, "DS_SCOR300V2");
+      if (cRows.length === 0) cRows = parseFirstDatasetRows(creditSummarySsv);
+      if (cRows.length > 0) {
+        const cr = cRows[0];
+        creditSummary.totalCredits = firstValue(cr, ["scoTot", "hpTot", "totAcqHp"]) || "0";
+        creditSummary.majorCredits = firstValue(cr, ["scoMj", "mjAcqHp"]) || "0";
+        creditSummary.generalCredits = firstValue(cr, ["scoCul", "culAcqHp"]) || "0";
+        for (const [k, v] of Object.entries(stripRowPii(cr))) {
+          if (!(k in creditSummary)) creditSummary[k] = v;
+        }
+      }
+    }
+
+    const graduationRequirements =
+      graduationSsv && graduationSsv.includes("ErrorCode:int=0")
+        ? parseFirstDatasetRows(graduationSsv).map(stripRowPii).filter((r) => Object.keys(r).length > 0)
+        : [];
+
+    return {
+      ok: true,
+      data: {
+        reportType: "GRADE_REPORT",
+        targetYear: yy.trim(),
+        targetSemester: tmGbn.trim(),
+        semesterGrades,
+        courseGrades,
+        creditSummary,
+        graduationRequirements,
+      },
+    };
+  }
+
+  if (lowerActionId.includes("scholarship")) {
+    return { ok: true, data: rawData };
+  }
+
   if (!ssv || !ssv.includes("ErrorCode:int=0")) {
     return {
       ok: false,
@@ -309,8 +490,6 @@ export function sanitizePortalActionData(
         "포털 ERP 세션이 만료되었습니다. 다시 시도하거나 포털을 재연동해 주세요.",
     };
   }
-
-  const lowerActionId = actionId.toLowerCase();
 
   // 1. 학적 기본 정보 (DS_SREG101)
   if (ssv.includes("Dataset:DS_SREG101") || lowerActionId.includes("academic")) {
@@ -410,8 +589,8 @@ export function sanitizePortalActionData(
     };
   }
 
-  // 2. 수강 시간표 (DS_LIST)
-  if (ssv.includes("Dataset:DS_LIST") || lowerActionId.includes("timetable")) {
+  // 2. 수강 시간표 (DS_LIST) — 성적/장학 등 다른 배치 액션이 아닌 경우에만 실행
+  if (lowerActionId.includes("timetable") || (!lowerActionId && ssv.includes("Dataset:DS_LIST"))) {
     const rows = parseSsvRows(ssv, "DS_LIST");
     const courses = rows
       .filter((row) => {
