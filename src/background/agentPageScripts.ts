@@ -121,6 +121,24 @@ export function snapshotAgentPageInPage(maxChars = 30000, maxElements = 400): Ag
     const parentLabel = el.closest("label");
     return parentLabel ? clean(parentLabel.textContent) : "";
   };
+  // 동의 체크박스처럼 실제 input은 숨기고 꾸민 라벨만 보여 주는 경우: 라벨이 보이면 조작 대상으로 본다
+  const isStyledToggle = (el: Element): boolean => {
+    if (el.tagName !== "INPUT") return false;
+    const type = ((el as HTMLInputElement).type || "").toLowerCase();
+    if (type !== "checkbox" && type !== "radio") return false;
+    const labels: Element[] = [];
+    const parentLabel = el.closest("label");
+    if (parentLabel) labels.push(parentLabel);
+    const id = el.getAttribute("id");
+    if (id) {
+      try {
+        labels.push(...Array.from(el.ownerDocument.querySelectorAll(`label[for="${(window as any).CSS?.escape ? CSS.escape(id) : id}"]`)));
+      } catch {
+        // 무시
+      }
+    }
+    return labels.some((lab) => isVisible(lab) && clean(lab.textContent).length > 0);
+  };
 
   // 이전 번호 지우기
   for (const doc of docs) {
@@ -144,7 +162,7 @@ export function snapshotAgentPageInPage(maxChars = 30000, maxElements = 400): Ag
       if (tag === "INPUT" && (el as HTMLInputElement).type === "hidden") continue;
       // 상호작용 요소 안의 상호작용 요소(예: a 안의 span[onclick])는 바깥만 남긴다
       if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA" && el.parentElement?.closest(selector)) continue;
-      if (!isVisible(el)) continue;
+      if (!isVisible(el) && !isStyledToggle(el)) continue;
 
       const item: AgentPageElement = { ref: "", kind: "button", name: "" };
       const aria = clean(el.getAttribute("aria-label") || el.getAttribute("title"));
