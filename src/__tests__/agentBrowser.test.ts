@@ -142,8 +142,12 @@ function makeChrome(pageUrl = "https://www.inu.ac.kr/inu/1534/subview.do") {
     },
     tabs: {
       get: vi.fn(async (id: number) => ({ id, url })),
-      create: vi.fn(),
-      remove: vi.fn(),
+      create: vi.fn(async (opts: any) => {
+        url = opts.url;
+        setTimeout(() => fire("onCompleted", { tabId: 7, frameId: 0 }), 5);
+        return { id: 7 };
+      }),
+      remove: vi.fn(async () => undefined),
       update: vi.fn(async (_id: number, o: any) => {
         url = o.url;
         setTimeout(() => {
@@ -194,7 +198,7 @@ describe("runAgentBrowserAction", () => {
     expect(bad.errorCode).toBe("UNSUPPORTED_OP");
   });
 
-  it("opens a page in a minimized per-task window and reuses it for clicks", async () => {
+  it("opens a page in a background per-task tab and reuses it for clicks", async () => {
     const { chromeMock, store } = makeChrome();
     vi.stubGlobal("chrome", chromeMock);
     const url = "https://www.inu.ac.kr/inu/1534/subview.do";
@@ -203,7 +207,8 @@ describe("runAgentBrowserAction", () => {
       deps,
     );
     expect(opened.success).toBe(true);
-    expect(chromeMock.windows.create).toHaveBeenCalledWith(expect.objectContaining({ state: "minimized", focused: false }));
+    expect(chromeMock.tabs.create).toHaveBeenCalledWith(expect.objectContaining({ active: false }));
+    expect(chromeMock.windows.create).not.toHaveBeenCalled();
     expect(store.inuAgentBrowserSessions.task_1.tabId).toBe(7);
 
     const clicked = await runAgentBrowserAction(
@@ -211,7 +216,7 @@ describe("runAgentBrowserAction", () => {
       deps,
     );
     expect(clicked.success).toBe(true);
-    expect(chromeMock.windows.create).toHaveBeenCalledTimes(1);
+    expect(chromeMock.tabs.create).toHaveBeenCalledTimes(1);
     const opCall = chromeMock.scripting.executeScript.mock.calls.find((c: any[]) => c[0].func?.name === "performAgentOpInPage");
     expect(opCall?.[0].args).toEqual(["click", "e1", null, null, false, true]);
     expect(opCall?.[0].world).toBe("MAIN");
