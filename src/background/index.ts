@@ -16,6 +16,13 @@ import {
   IDLE_ALARM_NAME,
 } from "./credentialStore";
 import { sanitizePortalActionData } from "./ssvSanitizer";
+import {
+  AGENT_BROWSER_CAPABILITIES,
+  AGENT_BROWSER_CLEANUP_ALARM,
+  cleanupIdleAgentBrowsers,
+  isBrowserActionInstruction,
+  runAgentBrowserAction,
+} from "./agentBrowser";
 
 const EXTENSION_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 INU-Campus-Extension";
@@ -97,7 +104,12 @@ async function broadcastSessionChanged(payload: {
 }
 
 try {
+  chrome.alarms?.create(AGENT_BROWSER_CLEANUP_ALARM, { periodInMinutes: 2 });
   chrome.alarms?.onAlarm.addListener(async (alarm) => {
+    if (alarm.name === AGENT_BROWSER_CLEANUP_ALARM) {
+      await cleanupIdleAgentBrowsers();
+      return;
+    }
     if (alarm.name !== IDLE_ALARM_NAME) return;
     await ChromeSessionCredentialStore.clearCredentials();
     await libraryAuthService.logout();
@@ -461,6 +473,22 @@ async function handleExtensionMessage(
         if (!instruction) {
           throw new Error("instruction 파라미터가 누락되었습니다.");
         }
+        // 에이전트 브라우저 조작 (열기/클릭/입력/선택/뒤로) — 작업별 숨은 창에서 실행
+        if (isBrowserActionInstruction(instruction)) {
+          const browserResult = await runAgentBrowserAction(instruction, {
+            getCredentials: () => ChromeSessionCredentialStore.getCredentials(),
+          });
+          if (browserResult.success) {
+            await ChromeSessionCredentialStore.touchSession();
+          }
+          return wrap({
+            type: "executeAgentActionResult",
+            success: browserResult.success,
+            data: browserResult.data,
+            errorCode: browserResult.errorCode,
+            errorMessage: browserResult.errorMessage,
+          });
+        }
         const actionResult = await executeAgentAction(instruction);
         const consumedEphemeral =
           ChromeSessionCredentialStore.consumeEphemeralIfPresent();
@@ -552,6 +580,8 @@ async function handleExtensionMessage(
           hasCredentials: Boolean(creds?.studentId),
           studentId,
           expiresAt,
+          version: chrome.runtime.getManifest?.().version,
+          capabilities: [...AGENT_BROWSER_CAPABILITIES],
         },
       });
     }
