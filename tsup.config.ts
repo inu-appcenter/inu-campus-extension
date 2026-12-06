@@ -14,6 +14,7 @@ export default defineConfig([
   {
     entry: {
       content: "src/content/bridge.ts",
+      dialogHook: "src/content/dialogHook.ts",
       popup: "src/popup/popup.ts",
     },
     format: ["iife"],

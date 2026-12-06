@@ -30,7 +30,7 @@ if (isProd && Array.isArray(rawManifest.content_scripts)) {
   }));
 
   // 프로덕션 번들에서는 sourcemap 파일 제거
-  for (const mapFile of ["background.js.map", "content.js.map", "popup.js.map"]) {
+  for (const mapFile of ["background.js.map", "content.js.map", "dialogHook.js.map", "popup.js.map"]) {
     const mapPath = resolve(distDir, mapFile);
     if (existsSync(mapPath)) {
       rmSync(mapPath);
