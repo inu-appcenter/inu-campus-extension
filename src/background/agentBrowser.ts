@@ -30,6 +30,7 @@ export type { AgentBrowserDeps, AgentBrowserResult };
 export const AGENT_BROWSER_CLEANUP_ALARM = "inuAgentBrowserCleanup";
 const SESSIONS_STORAGE_KEY = "inuAgentBrowserSessions";
 const IDLE_CLOSE_MS = 8 * 60 * 1000;
+const MAX_AGENT_TABS = 2;
 const NAV_TIMEOUT_MS = 20_000;
 const NAV_START_GRACE_MS = 1_000;
 const RENDER_SETTLE_MS = 800;
@@ -139,7 +140,7 @@ async function runAndWait<T>(tabId: number, trigger: () => Promise<T>, wait: Age
 
 // 공용 스크립트 이름 → 페이지에서 실행할 함수와 실행 세계(MAIN이면 페이지 스크립트의 이벤트 핸들러가 반응)
 const PAGE_SCRIPTS: Record<AgentPageScriptName, { func: (...args: any[]) => unknown; main: boolean }> = {
-  snapshot: { func: snapshotAgentPageInPage, main: false },
+  snapshot: { func: snapshotAgentPageInPage, main: true },
   performOp: { func: performAgentOpInPage, main: true },
   submitPortalLogin: { func: submitPortalLoginInPage, main: true },
 };
@@ -159,6 +160,18 @@ export const chromeAgentBrowserDriver: AgentBrowserPageDriver = {
 
   async createPage(tabKey) {
     await cleanupIdleAgentBrowsers();
+    const existing = await loadSessions();
+    const others = Object.entries(existing)
+      .filter(([k]) => k !== tabKey)
+      .sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+    while (others.length >= MAX_AGENT_TABS) {
+      const oldest = others.shift();
+      if (!oldest) break;
+      await closeSession(oldest[1]);
+      delete existing[oldest[0]];
+    }
+    await saveSessions(existing);
+
     const tab = await chrome.tabs.create({ url: BOOTSTRAP_URL, active: false });
     if (tab.id === undefined) throw new Error("에이전트 브라우저 탭을 만들지 못했습니다.");
     const tabId = tab.id;

@@ -111,6 +111,8 @@ describe("runAgentBrowserAction", () => {
     );
     expect(clicked.success).toBe(true);
     expect(chromeMock.tabs.create).toHaveBeenCalledTimes(1);
+    const snapCall = chromeMock.scripting.executeScript.mock.calls.find((c: any[]) => c[0].func?.name === "snapshotAgentPageInPage");
+    expect(snapCall?.[0].world).toBe("MAIN");
     const opCall = chromeMock.scripting.executeScript.mock.calls.find((c: any[]) => c[0].func?.name === "performAgentOpInPage");
     expect(opCall?.[0].args).toEqual(["click", "e1", null, null, false, true]);
     expect(opCall?.[0].world).toBe("MAIN");
@@ -136,5 +138,23 @@ describe("runAgentBrowserAction", () => {
     store.inuAgentBrowserSessions = { old: { tabId: 7, windowId: 3, lastUsed: 0 } };
     expect(await cleanupIdleAgentBrowsers(60 * 60 * 1000)).toBe(1);
     expect(chromeMock.windows.remove).toHaveBeenCalledWith(3);
+  });
+
+  it("evicts oldest agent tab when exceeding max concurrent tabs", async () => {
+    const { chromeMock, store } = makeChrome();
+    vi.stubGlobal("chrome", chromeMock);
+    const now = Date.now();
+    store.inuAgentBrowserSessions = {
+      t_old: { tabId: 101, windowId: null, lastUsed: now - 5000 },
+      t_mid: { tabId: 102, windowId: null, lastUsed: now - 1000 },
+    };
+    const res = await runAgentBrowserAction(
+      { protocol: "BROWSER_ACTION", request: { url: "https://www.inu.ac.kr", body: { op: "open", tabKey: "t_new" } } },
+      deps,
+    );
+    expect(res.success).toBe(true);
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(101);
+    expect(store.inuAgentBrowserSessions.t_old).toBeUndefined();
+    expect(store.inuAgentBrowserSessions.t_new).toBeDefined();
   });
 });
