@@ -478,7 +478,7 @@ export function sanitizePortalActionData(
     };
   }
 
-  if (lowerActionId.includes("scholarship")) {
+  if (lowerActionId.includes("scholarship") || lowerActionId.includes("tuition")) {
     return { ok: true, data: rawData };
   }
 
