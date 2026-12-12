@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "인천대 서비스 연동 도우미",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "PC 브라우저의 INTIP·UNIDorm·INU 에이전트 웹에서 인천대학교 포털·이러닝·도서관 정보를 로컬 브라우저 세션으로 조회할 수 있게 연결합니다.",
   "icons": {
     "16": "icons/icon16.png",
