@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 // @vitest-environment-options {"url": "https://starinu.inu.ac.kr/pgm/list.do"}
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanupIdleAgentBrowsers, runAgentBrowserAction } from "../background/agentBrowser";
+import {
+  cleanupIdleAgentBrowsers,
+  getAgentBrowserViewState,
+  hideAgentBrowser,
+  runAgentBrowserAction,
+  setAgentBrowserController,
+  showAgentBrowser,
+} from "../background/agentBrowser";
 
 
 // --------------------------------------------------------------------------- chrome 모의 객체
@@ -33,9 +40,13 @@ function makeChrome(pageUrl = "https://www.inu.ac.kr/inu/1534/subview.do") {
         return { id: 3, tabs: [{ id: 7 }] };
       }),
       remove: vi.fn(async () => undefined),
+      update: vi.fn(async () => ({})),
+      get: vi.fn(async (id: number) => ({ id, state: "normal" })),
+      getLastFocused: vi.fn(async () => ({ id: 1, left: 0, top: 0, width: 1400, height: 900 })),
     },
     tabs: {
-      get: vi.fn(async (id: number) => ({ id, url })),
+      get: vi.fn(async (id: number) => ({ id, url, windowId: 3 })),
+      query: vi.fn(async () => [{ id: 7 }]),
       create: vi.fn(async (opts: any) => {
         url = opts.url;
         setTimeout(() => fire("onCompleted", { tabId: 7, frameId: 0 }), 5);
@@ -156,5 +167,50 @@ describe("runAgentBrowserAction", () => {
     expect(chromeMock.tabs.remove).toHaveBeenCalledWith(101);
     expect(store.inuAgentBrowserSessions.t_old).toBeUndefined();
     expect(store.inuAgentBrowserSessions.t_new).toBeDefined();
+  });
+
+  it("shows the agent tab in its own small window only when asked, and locks out the agent while the student controls it", async () => {
+    const { chromeMock, store } = makeChrome();
+    vi.stubGlobal("chrome", chromeMock);
+    const url = "https://www.inu.ac.kr/inu/1534/subview.do";
+    await runAgentBrowserAction({ protocol: "BROWSER_ACTION", request: { url, body: { op: "open", tabKey: "task_v" } } }, deps);
+    expect(chromeMock.windows.create).not.toHaveBeenCalled();
+
+    expect(await showAgentBrowser("task_v")).toBe(true);
+    expect(chromeMock.windows.create).toHaveBeenCalledWith(expect.objectContaining({ tabId: 7, type: "popup" }));
+    expect(store.inuAgentBrowserSessions.task_v.windowId).toBe(3);
+
+    expect(await setAgentBrowserController("task_v", "user")).toBe(true);
+    const flagCall = chromeMock.scripting.executeScript.mock.calls.find((c: any[]) => c[0].func?.name === "setAgentUserControlInPage");
+    expect(flagCall?.[0]).toMatchObject({ world: "MAIN", args: [true] });
+    const refused = await runAgentBrowserAction(
+      { protocol: "BROWSER_ACTION", request: { url, body: { op: "click", tabKey: "task_v", ref: "e1" } } },
+      deps,
+    );
+    expect(refused.errorCode).toBe("USER_IN_CONTROL");
+    expect((await getAgentBrowserViewState("task_v")).controller).toBe("user");
+    // 학생이 쓰는 동안에는 오래돼도 닫지 않는다
+    expect(await cleanupIdleAgentBrowsers(Date.now() + 60 * 60 * 1000)).toBe(0);
+
+    expect(await hideAgentBrowser("task_v")).toBe(true);
+    expect(store.inuAgentBrowserSessions.task_v.controller).toBe("agent");
+    expect(chromeMock.windows.update).toHaveBeenCalledWith(3, { state: "minimized" });
+  });
+
+  it("reports a closed view when the task has no agent page", async () => {
+    const { chromeMock } = makeChrome();
+    vi.stubGlobal("chrome", chromeMock);
+    expect(await showAgentBrowser("none")).toBe(false);
+    expect(await getAgentBrowserViewState("none")).toMatchObject({ taskId: "none", closed: true });
+  });
+
+  it("closes only the tab when the student moved it into another window", async () => {
+    const { chromeMock, store } = makeChrome();
+    vi.stubGlobal("chrome", chromeMock);
+    chromeMock.tabs.query.mockResolvedValueOnce([{ id: 7 }, { id: 8 }]);
+    store.inuAgentBrowserSessions = { old: { tabId: 7, windowId: 3, lastUsed: 0 } };
+    expect(await cleanupIdleAgentBrowsers(60 * 60 * 1000)).toBe(1);
+    expect(chromeMock.windows.remove).not.toHaveBeenCalled();
+    expect(chromeMock.tabs.remove).toHaveBeenCalledWith(7);
   });
 });

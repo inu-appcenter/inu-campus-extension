@@ -15,16 +15,21 @@ import {
   type AgentNavigationWait,
   type AgentPageScriptMap,
   type AgentPageScriptName,
+  type AgentBrowserProgress,
   AGENT_BROWSER_CAPABILITIES,
+  AGENT_BROWSER_VIEWER_CAPABILITY,
+  clearAgentHighlightInPage,
+  highlightAgentTargetInPage,
   isBrowserActionInstruction,
   markAgentWindowInPage,
   performAgentOpInPage,
   runAgentBrowserAction as runSharedAgentBrowserAction,
+  setAgentUserControlInPage,
   snapshotAgentPageInPage,
   submitPortalLoginInPage,
 } from "@inu-appcenter/inu-action-core";
 
-export { AGENT_BROWSER_CAPABILITIES, isBrowserActionInstruction };
+export { AGENT_BROWSER_CAPABILITIES, AGENT_BROWSER_VIEWER_CAPABILITY, isBrowserActionInstruction };
 export type { AgentBrowserDeps, AgentBrowserResult };
 
 export const AGENT_BROWSER_CLEANUP_ALARM = "inuAgentBrowserCleanup";
@@ -40,7 +45,18 @@ interface AgentBrowserSession {
   tabId: number;
   windowId: number | null;
   lastUsed: number;
+  /** 학생이 넘겨받아 직접 조작 중이면 "user" */
+  controller?: "agent" | "user";
+  /** 지금 하는 일 (작업 화면 문구) */
+  step?: string;
 }
+
+/** 에이전트 창 크기(학생이 "실시간 보기"를 누르면 이 크기로 띄운다) */
+const VIEW_WIDTH = 460;
+const VIEW_HEIGHT = 780;
+const VIEWER_HIGHLIGHT_DELAY_MS = 700;
+/** 지금 학생이 보고 있는 작업(창이 펼쳐진 tabKey). 서비스 워커 메모리에만 둔다. */
+const visibleKeys = new Set<string>();
 
 // --------------------------------------------------------------------------- 세션 저장
 async function loadSessions(): Promise<Record<string, AgentBrowserSession>> {
@@ -71,8 +87,15 @@ async function tabExists(tabId: number): Promise<boolean> {
 
 async function closeSession(session: AgentBrowserSession): Promise<void> {
   try {
-    if (session.windowId != null) await chrome.windows.remove(session.windowId);
-    else await chrome.tabs.remove(session.tabId);
+    // 창을 닫는 건 그 창에 이 탭만 있을 때뿐(학생이 탭을 자기 창으로 옮겼으면 탭만 닫는다)
+    if (session.windowId != null) {
+      const tabs = await chrome.tabs.query({ windowId: session.windowId }).catch(() => [] as chrome.tabs.Tab[]);
+      if (tabs.length === 1 && tabs[0].id === session.tabId) {
+        await chrome.windows.remove(session.windowId);
+        return;
+      }
+    }
+    await chrome.tabs.remove(session.tabId);
   } catch {
     // 이미 닫힘
   }
@@ -83,7 +106,9 @@ export async function cleanupIdleAgentBrowsers(now = Date.now()): Promise<number
   const sessions = await loadSessions();
   let closed = 0;
   for (const [key, session] of Object.entries(sessions)) {
-    if (now - session.lastUsed > IDLE_CLOSE_MS || !(await tabExists(session.tabId))) {
+    const userHasIt = session.controller === "user";
+    if ((!userHasIt && now - session.lastUsed > IDLE_CLOSE_MS) || !(await tabExists(session.tabId))) {
+      visibleKeys.delete(key);
       await closeSession(session);
       delete sessions[key];
       closed += 1;
@@ -143,6 +168,10 @@ const PAGE_SCRIPTS: Record<AgentPageScriptName, { func: (...args: any[]) => unkn
   snapshot: { func: snapshotAgentPageInPage, main: true },
   performOp: { func: performAgentOpInPage, main: true },
   submitPortalLogin: { func: submitPortalLoginInPage, main: true },
+  highlight: { func: highlightAgentTargetInPage, main: false },
+  clearHighlight: { func: clearAgentHighlightInPage, main: false },
+  // 알림창 가로채기(dialogHook)가 MAIN world에 있으므로 같은 세계에 표시를 둔다
+  setUserControl: { func: setAgentUserControlInPage, main: true },
 };
 
 async function sessionTab(tabKey: string): Promise<number> {
@@ -172,6 +201,7 @@ export const chromeAgentBrowserDriver: AgentBrowserPageDriver = {
     }
     await saveSessions(existing);
 
+    // 평소에는 비활성 탭에서 일한다. 학생이 "실시간 보기"를 누르면 그때 이 탭을 작은 별도 창으로 옮긴다.
     const tab = await chrome.tabs.create({ url: BOOTSTRAP_URL, active: false });
     if (tab.id === undefined) throw new Error("에이전트 브라우저 탭을 만들지 못했습니다.");
     const tabId = tab.id;
@@ -183,7 +213,7 @@ export const chromeAgentBrowserDriver: AgentBrowserPageDriver = {
       // 표식을 못 심어도 조작은 가능 (알림창 가로채기만 빠짐)
     }
     const sessions = await loadSessions();
-    sessions[tabKey] = { tabId, windowId: null, lastUsed: Date.now() };
+    sessions[tabKey] = { tabId, windowId: null, lastUsed: Date.now(), controller: "agent" };
     await saveSessions(sessions);
   },
 
@@ -236,7 +266,172 @@ export const chromeAgentBrowserDriver: AgentBrowserPageDriver = {
   },
 };
 
-/** BROWSER_ACTION 지시를 Chrome 숨은 탭에서 실행한다. */
+// --------------------------------------------------------------------------- 작업 화면 보기
+/** 웹(에이전트 화면)에 알리는 작업 화면 상태. 화면 자체가 아니라 상태만 보낸다. */
+export interface AgentBrowserViewState {
+  taskId: string;
+  visible: boolean;
+  controller: "agent" | "user";
+  url?: string;
+  title?: string;
+  step?: string;
+  closed: boolean;
+}
+
+async function windowHolds(windowId: number, tabId: number): Promise<boolean> {
+  try {
+    return (await chrome.tabs.get(tabId)).windowId === windowId;
+  } catch {
+    return false;
+  }
+}
+
+async function updateSession(tabKey: string, patch: Partial<AgentBrowserSession>): Promise<AgentBrowserSession | null> {
+  const sessions = await loadSessions();
+  if (!sessions[tabKey]) return null;
+  sessions[tabKey] = { ...sessions[tabKey], ...patch };
+  await saveSessions(sessions);
+  return sessions[tabKey];
+}
+
+export async function getAgentBrowserViewState(tabKey: string): Promise<AgentBrowserViewState> {
+  const s = (await loadSessions())[tabKey];
+  if (!s || !(await tabExists(s.tabId))) {
+    visibleKeys.delete(tabKey);
+    return { taskId: tabKey, visible: false, controller: "agent", closed: true };
+  }
+  let url = "";
+  let title = "";
+  try {
+    const tab = await chrome.tabs.get(s.tabId);
+    url = tab.url || "";
+    title = tab.title || "";
+  } catch {
+    // 무시
+  }
+  let visible = visibleKeys.has(tabKey);
+  if (s.windowId != null && (await windowHolds(s.windowId, s.tabId))) {
+    try {
+      const win = await chrome.windows.get(s.windowId);
+      visible = win.state !== "minimized";
+      if (visible) visibleKeys.add(tabKey);
+      else visibleKeys.delete(tabKey);
+    } catch {
+      visible = false;
+    }
+  }
+  return { taskId: tabKey, visible, controller: s.controller === "user" ? "user" : "agent", url, title, step: s.step, closed: false };
+}
+
+/** 에이전트 창을 학생 화면에 띄운다. */
+export async function showAgentBrowser(tabKey: string): Promise<boolean> {
+  const s = (await loadSessions())[tabKey];
+  if (!s || !(await tabExists(s.tabId))) return false;
+  // 학생 창 오른쪽 위에 작게 띄운다
+  const current = await chrome.windows.getLastFocused().catch(() => null);
+  const left = current?.left != null && current.width ? Math.max(0, current.left + current.width - VIEW_WIDTH - 16) : undefined;
+  const top = current?.top != null ? current.top + 72 : undefined;
+  try {
+    if (s.windowId != null && (await windowHolds(s.windowId, s.tabId))) {
+      await chrome.windows.update(s.windowId, { state: "normal" });
+      await chrome.windows.update(s.windowId, { focused: true, width: VIEW_WIDTH, height: VIEW_HEIGHT, left, top });
+    } else {
+      // 처음 보는 경우: 숨은 탭을 작은 별도 창으로 옮긴다(같은 탭이라 다시 불러오지 않음)
+      const win = await chrome.windows.create({
+        tabId: s.tabId,
+        type: "popup",
+        focused: true,
+        width: VIEW_WIDTH,
+        height: VIEW_HEIGHT,
+        left,
+        top,
+      });
+      if (win?.id == null) return false;
+      await updateSession(tabKey, { windowId: win.id });
+    }
+    visibleKeys.add(tabKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 에이전트 창을 다시 내린다(최소화). 학생이 넘겨받은 상태였으면 돌려준다. */
+export async function hideAgentBrowser(tabKey: string): Promise<boolean> {
+  const s = (await loadSessions())[tabKey];
+  if (!s) return false;
+  if (s.controller === "user") await setAgentBrowserController(tabKey, "agent");
+  visibleKeys.delete(tabKey);
+  try {
+    if (s.windowId != null && (await windowHolds(s.windowId, s.tabId))) {
+      await chrome.windows.update(s.windowId, { state: "minimized" });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function applyUserControlFlag(tabId: number, on: boolean): Promise<void> {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: setAgentUserControlInPage, args: [on] });
+  } catch {
+    // 학교 밖 페이지 등: 무시
+  }
+}
+
+/** 넘겨받기("user") / 돌려주기("agent"). 학생이 조작하는 동안 에이전트 지시는 USER_IN_CONTROL로 거절된다. */
+export async function setAgentBrowserController(tabKey: string, controller: "agent" | "user"): Promise<boolean> {
+  const s = await updateSession(tabKey, { controller, lastUsed: Date.now(), ...(controller === "user" ? { step: "" } : {}) });
+  if (!s || !(await tabExists(s.tabId))) return false;
+  await applyUserControlFlag(s.tabId, controller === "user");
+  if (controller === "user") await showAgentBrowser(tabKey);
+  return true;
+}
+
+/** 승인 대상 요소를 에이전트 창에서 강조한다. */
+export async function highlightAgentBrowserTarget(tabKey: string, ref: string, label?: string): Promise<boolean> {
+  try {
+    return Boolean(await chromeAgentBrowserDriver.runScript(tabKey, "highlight", [ref, label ?? null], "none"));
+  } catch {
+    return false;
+  }
+}
+
+/** 학생이 넘겨받은 동안 새 페이지마다 알림창을 가로채지 않게 표시를 다시 심는다. */
+export async function reapplyUserControlOnNavigation(tabId: number): Promise<void> {
+  const sessions = await loadSessions();
+  const owned = Object.values(sessions).find((s) => s.tabId === tabId && s.controller === "user");
+  if (owned) await applyUserControlFlag(tabId, true);
+}
+
+async function isUserInControl(tabKey: string): Promise<boolean> {
+  return (await loadSessions())[tabKey]?.controller === "user";
+}
+
+const OP_TEXT: Record<string, string> = {
+  open: "페이지를 여는 중",
+  click: "누르는 중",
+  type: "입력하는 중",
+  select: "고르는 중",
+  back: "이전 페이지로 가는 중",
+  read: "화면을 다시 확인하는 중",
+};
+
+function recordProgress(event: AgentBrowserProgress): void {
+  if (event.phase !== "start") return;
+  void updateSession(event.tabKey, { step: event.label || OP_TEXT[event.op] || "" });
+}
+
+/** BROWSER_ACTION 지시를 Chrome 에이전트 창에서 실행한다. */
 export function runAgentBrowserAction(instruction: unknown, deps: AgentBrowserDeps): Promise<AgentBrowserResult> {
-  return runSharedAgentBrowserAction(instruction, chromeAgentBrowserDriver, deps);
+  return runSharedAgentBrowserAction(instruction, chromeAgentBrowserDriver, {
+    isUserInControl,
+    onProgress: recordProgress,
+    highlightDelayMs: () => {
+      const body = (instruction as { request?: { body?: { tabKey?: string } } } | null)?.request?.body;
+      return body?.tabKey && visibleKeys.has(body.tabKey) ? VIEWER_HIGHLIGHT_DELAY_MS : 0;
+    },
+    ...deps,
+  });
 }

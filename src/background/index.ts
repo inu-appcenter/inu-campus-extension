@@ -19,9 +19,16 @@ import { sanitizePortalActionData } from "./ssvSanitizer";
 import {
   AGENT_BROWSER_CAPABILITIES,
   AGENT_BROWSER_CLEANUP_ALARM,
+  AGENT_BROWSER_VIEWER_CAPABILITY,
   cleanupIdleAgentBrowsers,
+  getAgentBrowserViewState,
+  hideAgentBrowser,
+  highlightAgentBrowserTarget,
   isBrowserActionInstruction,
+  reapplyUserControlOnNavigation,
   runAgentBrowserAction,
+  setAgentBrowserController,
+  showAgentBrowser,
 } from "./agentBrowser";
 
 const EXTENSION_USER_AGENT =
@@ -101,6 +108,15 @@ async function broadcastSessionChanged(payload: {
   } catch {
     // 탭 조회 실패 시 무시
   }
+}
+
+// 학생이 에이전트 창을 넘겨받은 동안: 새 페이지에서도 알림창을 학생에게 그대로 보여 준다
+try {
+  chrome.webNavigation?.onCommitted.addListener((details) => {
+    if (details.frameId === 0) void reapplyUserControlOnNavigation(details.tabId);
+  });
+} catch {
+  // 무시
 }
 
 try {
@@ -566,6 +582,26 @@ async function handleExtensionMessage(
       }
     }
 
+    case "agentBrowserViewer": {
+      // 에이전트 작업 화면(에이전트 창) 보기·넘겨받기. 화면은 이 PC의 창으로만 보여 주고, 상태만 웹에 돌려준다.
+      const cmd = (payload || {}) as { action?: string; taskId?: string; controller?: string; ref?: string; label?: string };
+      const taskId = typeof cmd.taskId === "string" ? cmd.taskId : "";
+      let ok = false;
+      if (cmd.action === "show") ok = await showAgentBrowser(taskId);
+      else if (cmd.action === "hide") ok = await hideAgentBrowser(taskId);
+      else if (cmd.action === "control" && (cmd.controller === "user" || cmd.controller === "agent")) {
+        ok = await setAgentBrowserController(taskId, cmd.controller);
+      } else if (cmd.action === "highlight" && typeof cmd.ref === "string") {
+        ok = await highlightAgentBrowserTarget(taskId, cmd.ref, typeof cmd.label === "string" ? cmd.label : undefined);
+      }
+      return wrap({
+        type: "agentBrowserViewerResult",
+        success: ok,
+        data: { state: await getAgentBrowserViewState(taskId) },
+        ...(ok ? {} : { errorCode: "NO_AGENT_PAGE", errorMessage: "이 작업의 화면이 열려 있지 않습니다." }),
+      });
+    }
+
     case "getExtensionStatus": {
       const creds = await ChromeSessionCredentialStore.getCredentials();
       const studentId = creds?.studentId || "";
@@ -581,7 +617,7 @@ async function handleExtensionMessage(
           studentId,
           expiresAt,
           version: chrome.runtime.getManifest?.().version,
-          capabilities: [...AGENT_BROWSER_CAPABILITIES],
+          capabilities: [...AGENT_BROWSER_CAPABILITIES, AGENT_BROWSER_VIEWER_CAPABILITY],
         },
       });
     }
