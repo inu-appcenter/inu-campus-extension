@@ -94,6 +94,30 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const activeScrapeCancellers = new Set<() => void>();
+
+/**
+ * 진행 중인 백그라운드 포털/스냅샷 조회 탭을 모두 닫고 대기 중인 Promise를 중단한다.
+ */
+export function cancelActivePortalScrapes(): number {
+  const cancellers = Array.from(activeScrapeCancellers);
+  activeScrapeCancellers.clear();
+  for (const cancel of cancellers) {
+    try {
+      cancel();
+    } catch {
+      // 개별 정리 오류는 나머지 취소를 막지 않는다
+    }
+  }
+  return cancellers.length;
+}
+
+function makeCancelledScrapeError(): Error & { code: string } {
+  const err = new Error("사용자가 조회를 중단했어요.") as Error & { code: string };
+  err.code = "ACTION_CANCELLED";
+  return err;
+}
+
 async function readLastPortalAlert(tabId: number): Promise<string> {
   try {
     const results = await chrome.scripting.executeScript({
@@ -310,7 +334,12 @@ export class ChromePortalDriver implements PortalDriver {
       let settled = false;
       let alertPollTimer: ReturnType<typeof setInterval> | null = null;
 
+      const cancel = () => {
+        finishReject(makeCancelledScrapeError());
+      };
+
       const cleanup = () => {
+        activeScrapeCancellers.delete(cancel);
         if (timeoutTimer) clearTimeout(timeoutTimer);
         if (alertPollTimer) {
           clearInterval(alertPollTimer);
@@ -321,6 +350,8 @@ export class ChromePortalDriver implements PortalDriver {
         chrome.tabs.onRemoved.removeListener(onTabRemoved);
         chrome.tabs.remove(tabId).catch(() => {});
       };
+
+      activeScrapeCancellers.add(cancel);
 
       const finishResolve = (data: string) => {
         if (settled) return;
@@ -521,12 +552,19 @@ export class ChromePortalDriver implements PortalDriver {
       let ssoRedirectInitiated = false;
       let redirectedBackAfterLogin = false;
 
+      const cancel = () => {
+        finishReject(makeCancelledScrapeError());
+      };
+
       const cleanup = () => {
+        activeScrapeCancellers.delete(cancel);
         clearTimeout(timeoutId);
         chrome.webNavigation.onCompleted.removeListener(onCompleted);
         chrome.tabs.onRemoved.removeListener(onTabRemoved);
         chrome.tabs.remove(tabId).catch(() => {});
       };
+
+      activeScrapeCancellers.add(cancel);
 
       const finishResolve = (result: BrowserSnapshotResult) => {
         if (settled) return;

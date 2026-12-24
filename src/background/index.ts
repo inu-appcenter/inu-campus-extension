@@ -8,6 +8,7 @@ import {
   type RawClientActionInstruction,
 } from "@inu-appcenter/inu-action-core";
 import {
+  cancelActivePortalScrapes,
   ChromePortalDriver,
 } from "./chromePortalDriver";
 import {
@@ -35,6 +36,22 @@ const EXTENSION_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 INU-Campus-Extension";
 
 const portalDriver = new ChromePortalDriver();
+const cancelledActionIds = new Set<string>();
+
+function markActionCancelled(actionId: string): void {
+  if (!actionId) return;
+  if (cancelledActionIds.size >= 50) {
+    const first = cancelledActionIds.values().next().value;
+    if (first) cancelledActionIds.delete(first);
+  }
+  cancelledActionIds.add(actionId);
+}
+
+function consumeActionCancelled(actionId: string): boolean {
+  if (!actionId || !cancelledActionIds.has(actionId)) return false;
+  cancelledActionIds.delete(actionId);
+  return true;
+}
 
 const libraryAuthService = createLibraryAuthService({
   secretStore: ChromeSessionSecretStore,
@@ -481,6 +498,21 @@ async function handleExtensionMessage(
       }
     }
 
+    case "cancelAgentAction": {
+      const targetId = String(
+        (payload as Record<string, unknown> | undefined)?.actionId ||
+          requestId ||
+          "",
+      );
+      markActionCancelled(targetId);
+      const cancelledScrapes = cancelActivePortalScrapes();
+      return wrap({
+        type: "cancelAgentActionResult",
+        success: true,
+        data: { cancelled: true, cancelledScrapes },
+      });
+    }
+
     case "executeAgentAction": {
       try {
         const instruction = payload?.instruction as
@@ -489,11 +521,30 @@ async function handleExtensionMessage(
         if (!instruction) {
           throw new Error("instruction 파라미터가 누락되었습니다.");
         }
+        const cancelKey = String(
+          instruction.action_id || instruction.actionId || requestId || "",
+        );
+        if (consumeActionCancelled(cancelKey)) {
+          return wrap({
+            type: "executeAgentActionResult",
+            success: false,
+            errorCode: "ACTION_CANCELLED",
+            errorMessage: "사용자가 조회를 중단했어요.",
+          });
+        }
         // 에이전트 브라우저 조작 (열기/클릭/입력/선택/뒤로) — 작업별 숨은 창에서 실행
         if (isBrowserActionInstruction(instruction)) {
           const browserResult = await runAgentBrowserAction(instruction, {
             getCredentials: () => ChromeSessionCredentialStore.getCredentials(),
           });
+          if (consumeActionCancelled(cancelKey)) {
+            return wrap({
+              type: "executeAgentActionResult",
+              success: false,
+              errorCode: "ACTION_CANCELLED",
+              errorMessage: "사용자가 조회를 중단했어요.",
+            });
+          }
           if (browserResult.success) {
             await ChromeSessionCredentialStore.touchSession();
           }
@@ -508,6 +559,15 @@ async function handleExtensionMessage(
         const actionResult = await executeAgentAction(instruction);
         const consumedEphemeral =
           ChromeSessionCredentialStore.consumeEphemeralIfPresent();
+
+        if (consumeActionCancelled(cancelKey)) {
+          return wrap({
+            type: "executeAgentActionResult",
+            success: false,
+            errorCode: "ACTION_CANCELLED",
+            errorMessage: "사용자가 조회를 중단했어요.",
+          });
+        }
 
         if (!actionResult.success) {
           const classified = actionResult.errorMessage
