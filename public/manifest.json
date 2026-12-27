@@ -14,7 +14,8 @@
     "storage",
     "cookies",
     "webNavigation",
-    "alarms"
+    "alarms",
+    "notifications"
   ],
   "host_permissions": [
     "http://portal.inu.ac.kr/*",
@@ -24,7 +25,8 @@
     "https://lms.inu.ac.kr/*",
     "https://lib.inu.ac.kr/*",
     "https://starinu.inu.ac.kr/*",
-    "https://*.inu.ac.kr/*"
+    "https://*.inu.ac.kr/*",
+    "https://inu-agent-core.inuappcenter.kr/*"
   ],
   "background": {
     "service_worker": "background.js",

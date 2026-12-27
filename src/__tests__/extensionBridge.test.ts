@@ -16,6 +16,8 @@ describe("inu-campus-extension manifest & bundle", () => {
         "storage",
         "cookies",
         "webNavigation",
+        "alarms",
+        "notifications",
       ]),
     );
     expect(manifest.host_permissions).toEqual(
@@ -25,6 +27,7 @@ describe("inu-campus-extension manifest & bundle", () => {
         "https://erp.inu.ac.kr/*",
         "https://lms.inu.ac.kr/*",
         "https://lib.inu.ac.kr/*",
+        "https://inu-agent-core.inuappcenter.kr/*",
       ]),
     );
     expect(manifest.background?.service_worker).toBe("background.js");

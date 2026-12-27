@@ -77,7 +77,7 @@ function makeChrome(pageUrl = "https://www.inu.ac.kr/inu/1534/subview.do") {
       }),
     },
   };
-  return { chromeMock, store };
+  return { chromeMock, store, fire };
 }
 
 describe("runAgentBrowserAction", () => {
@@ -213,4 +213,60 @@ describe("runAgentBrowserAction", () => {
     expect(chromeMock.windows.remove).not.toHaveBeenCalled();
     expect(chromeMock.tabs.remove).toHaveBeenCalledWith(7);
   });
+
+  it("auto-logs in on lib.inu.ac.kr/login and retries the action", async () => {
+    const { chromeMock, fire } = makeChrome();
+    vi.stubGlobal("chrome", chromeMock);
+    const loginUrl = "https://lib.inu.ac.kr/login?returnUrl=%2Fmylibrary%2Fcharges";
+    const chargesUrl = "https://lib.inu.ac.kr/mylibrary/charges";
+    let loggedIn = false;
+    let currentTabUrl = loginUrl;
+
+    chromeMock.tabs.get.mockImplementation(async (id: number) => ({ id, url: currentTabUrl, windowId: 3 }));
+    chromeMock.tabs.update.mockImplementation(async (id: number, props: { url?: string }) => {
+      if (props.url) {
+        currentTabUrl = loggedIn ? props.url : loginUrl;
+        setTimeout(() => {
+          fire("onBeforeNavigate", { tabId: id, frameId: 0 });
+          fire("onCompleted", { tabId: id, frameId: 0 });
+        }, 5);
+      }
+      return { id, url: currentTabUrl, windowId: 3 };
+    });
+    chromeMock.scripting.executeScript.mockImplementation(async (opts: any) => {
+      const fnName = opts.func?.name || "";
+      if (fnName === "submitLibraryLoginInPage") {
+        loggedIn = true;
+        currentTabUrl = chargesUrl;
+        return [{ result: true }];
+      }
+      return [
+        {
+          result: {
+            url: loggedIn ? chargesUrl : loginUrl,
+            title: loggedIn ? "대출 현황" : "로그인",
+            text: loggedIn ? "대출 중인 도서가 없습니다." : "아이디 비밀번호 로그인",
+            elements: [],
+            dialogs: [],
+            loginWall: !loggedIn,
+          },
+        },
+      ];
+    });
+
+    const result = await runAgentBrowserAction(
+      {
+        protocol: "BROWSER_ACTION",
+        request: { url: chargesUrl, body: { op: "open", tabKey: "task_lib" } },
+      },
+      { getCredentials: async () => ({ studentId: "202012345", password: "pw" }) },
+    );
+
+    const submitCall = chromeMock.scripting.executeScript.mock.calls.find(
+      (c: any[]) => c[0].func?.name === "submitLibraryLoginInPage",
+    );
+    expect(submitCall?.[0]).toMatchObject({ world: "MAIN", args: ["202012345", "pw"] });
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({ url: chargesUrl });
+  }, 15_000);
 });

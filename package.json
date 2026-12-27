@@ -13,7 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@inu-appcenter/inu-action-core": "^2.4.1"
+    "@inu-appcenter/inu-action-core": "2.5.0"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.295",
