@@ -84,6 +84,47 @@ describe("sanitizePortalActionData", () => {
     expect(res.errorCode).toBe("SESSION_EXPIRED");
   });
 
+  it("parses DS_COUR760V2 timetable SSV using profEmpNm and suupTime columns", () => {
+    const timetableSsv = [
+      "SSV:utf-8",
+      "ErrorCode:int=0",
+      "Dataset:DS_COUR760V2",
+      [
+        "_RowType_",
+        "scNm:string(40)",
+        "haksuNo:string(20)",
+        "hp:string(10)",
+        "profEmpNm:string(20)",
+        "suupTime:string(40)",
+        "delGbn:string(10)",
+      ].join(US),
+      ["N", "운영체제", "CSE3001", "3", "박교수", "[07-201:수(1)(2)]", "신청"].join(US),
+      ["N", "철회과목", "CSE9998", "3", "최교수", "[07-102:목(3)(4)]", "취소"].join(US),
+    ].join(RS);
+
+    const res = sanitizePortalActionData("PORTAL_GET_STUDENT_TIMETABLE", {
+      actionId: "PORTAL_GET_STUDENT_TIMETABLE",
+      timetableSsv,
+    });
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data).toEqual({
+      courses: [
+        {
+          courseName: "운영체제",
+          courseCode: "CSE3001",
+          credits: "3",
+          professor: "박교수",
+          professorName: "박교수",
+          time: "수(1)(2)",
+          classroom: "7호관 201호",
+          timeInfoRaw: "[07-201:수(1)(2)]",
+        },
+      ],
+    });
+  });
+
   it("parses DS_LIST timetable SSV and filters cancelled courses", () => {
     const timetableSsv = [
       "SSV:utf-8",

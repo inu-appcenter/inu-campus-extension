@@ -26,6 +26,8 @@ import {
   runAgentBrowserAction as runSharedAgentBrowserAction,
   setAgentUserControlInPage,
   snapshotAgentPageInPage,
+  submitLibraryLoginInPage,
+  submitLmsLoginInPage,
   submitPortalLoginInPage,
 } from "@inu-appcenter/inu-action-core";
 
@@ -168,6 +170,8 @@ const PAGE_SCRIPTS: Record<AgentPageScriptName, { func: (...args: any[]) => unkn
   snapshot: { func: snapshotAgentPageInPage, main: true },
   performOp: { func: performAgentOpInPage, main: true },
   submitPortalLogin: { func: submitPortalLoginInPage, main: true },
+  submitLmsLogin: { func: submitLmsLoginInPage, main: true },
+  submitLibraryLogin: { func: submitLibraryLoginInPage, main: true },
   highlight: { func: highlightAgentTargetInPage, main: false },
   clearHighlight: { func: clearAgentHighlightInPage, main: false },
   // 알림창 가로채기(dialogHook)가 MAIN world에 있으므로 같은 세계에 표시를 둔다
@@ -418,72 +422,6 @@ const OP_TEXT: Record<string, string> = {
   read: "화면을 다시 확인하는 중",
 };
 
-function isLmsLoginUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.hostname === "lms.inu.ac.kr" && parsed.pathname.includes("/login");
-  } catch {
-    return false;
-  }
-}
-
-function submitLmsLoginInPage(studentId: string, password: string): boolean {
-  const idInput = document.querySelector<HTMLInputElement>(
-    '#input-username, input[name="username"], input#username',
-  );
-  const pwInput = document.querySelector<HTMLInputElement>(
-    '#input-password, input[name="password"], input#password',
-  );
-  if (!idInput || !pwInput) return false;
-  idInput.value = studentId;
-  idInput.dispatchEvent(new Event("input", { bubbles: true }));
-  idInput.dispatchEvent(new Event("change", { bubbles: true }));
-  pwInput.value = password;
-  pwInput.dispatchEvent(new Event("input", { bubbles: true }));
-  pwInput.dispatchEvent(new Event("change", { bubbles: true }));
-
-  const form = idInput.closest("form") || pwInput.closest("form");
-  const submitBtn = document.querySelector<HTMLElement>(
-    'button[type="submit"], input[type="submit"], .btn-login',
-  );
-  if (submitBtn) {
-    submitBtn.click();
-    return true;
-  }
-  if (form) {
-    form.submit();
-    return true;
-  }
-  return false;
-}
-
-async function tryLmsAutoLogin(tabKey: string, deps: AgentBrowserDeps): Promise<boolean> {
-  const s = (await loadSessions())[tabKey];
-  if (!s || !(await tabExists(s.tabId))) return false;
-  const creds = await deps.getCredentials?.();
-  if (!creds?.studentId || !creds?.password) return false;
-  const current = await chromeAgentBrowserDriver.currentUrl(tabKey).catch(() => "");
-  if (!isLmsLoginUrl(current)) return false;
-
-  const submitted = await runAndWait(
-    s.tabId,
-    async () => {
-      const res = await chrome.scripting.executeScript({
-        target: { tabId: s.tabId },
-        world: "MAIN",
-        func: submitLmsLoginInPage,
-        args: [creds.studentId, creds.password],
-      });
-      return Boolean(res[0]?.result);
-    },
-    "expected",
-  ).catch(() => false);
-  if (!submitted) return false;
-
-  const afterUrl = await chromeAgentBrowserDriver.currentUrl(tabKey).catch(() => "");
-  return Boolean(afterUrl && !isLmsLoginUrl(afterUrl));
-}
-
 function recordProgress(event: AgentBrowserProgress): void {
   if (event.phase === "start") {
     void updateSession(event.tabKey, { step: event.label || OP_TEXT[event.op] || "" });
@@ -492,34 +430,20 @@ function recordProgress(event: AgentBrowserProgress): void {
   void updateSession(event.tabKey, { step: "" });
 }
 
-/** BROWSER_ACTION 지시를 Chrome 에이전트 창에서 실행한다. */
+/** BROWSER_ACTION 지시를 Chrome 에이전트 창에서 실행한다. (포털·LMS·도서관 자동 로그인은 inu-action-core 공용 settleLogin 처리) */
 export async function runAgentBrowserAction(
   instruction: unknown,
   deps: AgentBrowserDeps,
 ): Promise<AgentBrowserResult> {
   const body = (instruction as { request?: { body?: { tabKey?: string } } } | null)?.request?.body;
   const tabKey = body?.tabKey;
-  const runOnce = () =>
-    runSharedAgentBrowserAction(instruction, chromeAgentBrowserDriver, {
+  try {
+    return await runSharedAgentBrowserAction(instruction, chromeAgentBrowserDriver, {
       isUserInControl,
       onProgress: recordProgress,
       highlightDelayMs: () => (tabKey && visibleKeys.has(tabKey) ? VIEWER_HIGHLIGHT_DELAY_MS : 0),
       ...deps,
     });
-
-  try {
-    const result = await runOnce();
-    if (tabKey) {
-      const landedUrl = String((result.data as { url?: unknown } | undefined)?.url || "");
-      const needsLmsLogin =
-        isLmsLoginUrl(landedUrl) ||
-        (result.errorCode === "AUTH_REQUIRED" &&
-          isLmsLoginUrl(await chromeAgentBrowserDriver.currentUrl(tabKey).catch(() => "")));
-      if (needsLmsLogin && (await tryLmsAutoLogin(tabKey, deps))) {
-        return await runOnce();
-      }
-    }
-    return result;
   } finally {
     if (tabKey) {
       void updateSession(tabKey, { step: "" });
