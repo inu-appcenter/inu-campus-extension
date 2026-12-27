@@ -3,6 +3,7 @@ import {
   createAgentActionExecutor,
   createLibraryAuthService,
   createLmsAuthService,
+  getAccessTokenRemainingSeconds,
   PORTAL_LOGIN_URL,
   type AgentBridgeResponse,
   type RawClientActionInstruction,
@@ -12,10 +13,18 @@ import {
   ChromePortalDriver,
 } from "./chromePortalDriver";
 import {
+  ChromeAgentSessionStore,
   ChromeSessionCredentialStore,
   ChromeSessionSecretStore,
-  IDLE_ALARM_NAME,
+  ChromeSnapshotTimestampStore,
 } from "./credentialStore";
+import {
+  agentSessionClient,
+  EXTENSION_MAINTENANCE_ALARM,
+  maskStudentId,
+  registerNotificationClickHandler,
+  runExtensionMaintenance,
+} from "./agentSync";
 import { sanitizePortalActionData } from "./ssvSanitizer";
 import {
   AGENT_BROWSER_CAPABILITIES,
@@ -127,6 +136,66 @@ async function broadcastSessionChanged(payload: {
   }
 }
 
+async function broadcastRuntimeEvent(
+  type: string,
+  data: Record<string, unknown>,
+  success = true,
+): Promise<void> {
+  try {
+    const tabs = await chrome.tabs.query({});
+    await Promise.all(
+      tabs.map((tab) =>
+        tab.id !== undefined
+          ? chrome.tabs
+              .sendMessage(tab.id, { type, success, data })
+              .catch(() => {})
+          : Promise.resolve(),
+      ),
+    );
+  } catch {
+    // 탭 조회 실패 시 무시
+  }
+}
+
+async function clearAllAuthAndBroadcast(reason: string): Promise<void> {
+  const session = await ChromeAgentSessionStore.getSession();
+  const deviceId = await ChromeAgentSessionStore.getOrCreateDeviceId();
+  await agentSessionClient.logoutAgentSession(session?.refreshToken, deviceId);
+  await ChromeSessionCredentialStore.clearCredentials();
+  await ChromeSnapshotTimestampStore.clearAll();
+  await libraryAuthService.logout();
+  await lmsAuthService.logout();
+  await broadcastSessionChanged({
+    linked: false,
+    expiresAt: null,
+    reason,
+  });
+  await broadcastRuntimeEvent("agentSessionCleared", { reason });
+}
+
+function buildAgentSessionPayload(
+  session: { accessToken: string; userId: string },
+  studentId?: string,
+): Record<string, unknown> {
+  const remaining = getAccessTokenRemainingSeconds(session.accessToken);
+  return {
+    accessToken: session.accessToken,
+    userId: session.userId,
+    expiresIn: remaining ?? 1800,
+    portalLinked: Boolean(studentId),
+    studentId: maskStudentId(studentId),
+  };
+}
+
+function triggerMaintenance(): void {
+  void runExtensionMaintenance({
+    executeAction: executeAgentAction,
+    onUnauthorized: () => clearAllAuthAndBroadcast("expired"),
+  });
+}
+
+registerNotificationClickHandler();
+
 // 학생이 에이전트 창을 넘겨받은 동안: 새 페이지에서도 알림창을 학생에게 그대로 보여 준다
 try {
   chrome.webNavigation?.onCommitted.addListener((details) => {
@@ -138,20 +207,21 @@ try {
 
 try {
   chrome.alarms?.create(AGENT_BROWSER_CLEANUP_ALARM, { periodInMinutes: 2 });
+  chrome.alarms?.create(EXTENSION_MAINTENANCE_ALARM, { periodInMinutes: 15 });
   chrome.alarms?.onAlarm.addListener(async (alarm) => {
     if (alarm.name === AGENT_BROWSER_CLEANUP_ALARM) {
       await cleanupIdleAgentBrowsers();
       return;
     }
-    if (alarm.name !== IDLE_ALARM_NAME) return;
-    await ChromeSessionCredentialStore.clearCredentials();
-    await libraryAuthService.logout();
-    await lmsAuthService.logout();
-    await broadcastSessionChanged({
-      linked: false,
-      expiresAt: null,
-      reason: "expired",
-    });
+    if (alarm.name === EXTENSION_MAINTENANCE_ALARM) {
+      triggerMaintenance();
+    }
+  });
+  chrome.runtime?.onStartup?.addListener(() => {
+    triggerMaintenance();
+  });
+  chrome.runtime?.onInstalled?.addListener(() => {
+    triggerMaintenance();
   });
 } catch {
   // 테스트 등 alarms 미지원 환경 무시
@@ -233,14 +303,7 @@ async function handleExtensionMessage(
 
     case "deletePortalAccount": {
       try {
-        await ChromeSessionCredentialStore.clearCredentials();
-        await libraryAuthService.logout();
-        await lmsAuthService.logout();
-        await broadcastSessionChanged({
-          linked: false,
-          expiresAt: null,
-          reason: "manual",
-        });
+        await clearAllAuthAndBroadcast("manual");
         return wrap({
           type: "deletePortalAccountResult",
           success: true,
@@ -254,6 +317,88 @@ async function handleExtensionMessage(
             err instanceof Error ? err.message : "포털 계정 삭제 실패",
         });
       }
+    }
+
+    case "getAgentSession": {
+      const stored = await ChromeAgentSessionStore.getSession();
+      if (!stored) {
+        return wrap({
+          type: "getAgentSessionResult",
+          success: true,
+          data: null,
+        });
+      }
+      const fresh = await agentSessionClient.ensureFreshAgentSession(stored, { skewSeconds: 120 });
+      if (fresh.status === "unauthorized") {
+        await clearAllAuthAndBroadcast("expired");
+        return wrap({
+          type: "getAgentSessionResult",
+          success: false,
+          errorCode: "SESSION_EXPIRED",
+          errorMessage: fresh.message,
+        });
+      }
+      if (fresh.status !== "ok") {
+        return wrap({
+          type: "getAgentSessionResult",
+          success: false,
+          errorCode: "REFRESH_TRANSIENT_ERROR",
+          errorMessage: fresh.message,
+        });
+      }
+      const creds = await ChromeSessionCredentialStore.getCredentials();
+      return wrap({
+        type: "getAgentSessionResult",
+        success: true,
+        data: buildAgentSessionPayload(fresh.session, creds?.studentId),
+      });
+    }
+
+    case "refreshAgentSession": {
+      const stored = await ChromeAgentSessionStore.getSession();
+      if (!stored) {
+        return wrap({
+          type: "refreshAgentSessionResult",
+          success: false,
+          errorCode: "NO_SESSION",
+          errorMessage: "에이전트 로그인 세션이 없습니다.",
+        });
+      }
+      const fresh = await agentSessionClient.ensureFreshAgentSession(stored, { force: true });
+      if (fresh.status === "unauthorized") {
+        await clearAllAuthAndBroadcast("expired");
+        return wrap({
+          type: "refreshAgentSessionResult",
+          success: false,
+          errorCode: "SESSION_EXPIRED",
+          errorMessage: fresh.message,
+        });
+      }
+      if (fresh.status !== "ok") {
+        return wrap({
+          type: "refreshAgentSessionResult",
+          success: false,
+          errorCode: "REFRESH_TRANSIENT_ERROR",
+          errorMessage: fresh.message,
+        });
+      }
+      const creds = await ChromeSessionCredentialStore.getCredentials();
+      const payload = buildAgentSessionPayload(fresh.session, creds?.studentId);
+      await broadcastRuntimeEvent("agentSessionUpdated", payload);
+      return wrap({
+        type: "refreshAgentSessionResult",
+        success: true,
+        data: payload,
+      });
+    }
+
+    case "logoutAgentSession": {
+      await clearAllAuthAndBroadcast("logout");
+      return wrap({
+        type: "logoutAgentSessionResult",
+        success: true,
+        data: { linked: false },
+      });
     }
 
     case "checkLibraryAccount": {
@@ -420,6 +565,21 @@ async function handleExtensionMessage(
           studentId: verifiedStudentId,
           password,
         });
+        try {
+          const deviceId = await ChromeAgentSessionStore.getOrCreateDeviceId();
+          const session = await agentSessionClient.loginWithPortal(
+            verifiedStudentId,
+            password,
+            deviceId,
+          );
+          await broadcastRuntimeEvent(
+            "agentSessionUpdated",
+            buildAgentSessionPayload(session, verifiedStudentId),
+          );
+          triggerMaintenance();
+        } catch (err) {
+          console.warn("[ext] agent portal-login failed:", err);
+        }
       } else {
         ChromeSessionCredentialStore.setEphemeralCredentials({
           studentId: verifiedStudentId,
@@ -668,6 +828,8 @@ async function handleExtensionMessage(
       const expiresAt = creds?.studentId
         ? await ChromeSessionCredentialStore.getSessionExpiry()
         : null;
+      const agentSession = await ChromeAgentSessionStore.getSession();
+      const persistent = Boolean(creds?.studentId) && !ChromeSessionCredentialStore.isEphemeralActive();
       return wrap({
         type: "getExtensionStatusResult",
         success: true,
@@ -676,6 +838,8 @@ async function handleExtensionMessage(
           hasCredentials: Boolean(creds?.studentId),
           studentId,
           expiresAt,
+          persistent,
+          agentLoggedIn: Boolean(agentSession),
           version: chrome.runtime.getManifest?.().version,
           capabilities: [...AGENT_BROWSER_CAPABILITIES, AGENT_BROWSER_VIEWER_CAPABILITY],
         },

@@ -85,7 +85,9 @@ if (isExtensionContextValid()) {
       if (!message || typeof message !== "object") return;
       if (
         message.type === "portalAuthCompleted" ||
-        message.type === "portalSessionChanged"
+        message.type === "portalSessionChanged" ||
+        message.type === "agentSessionUpdated" ||
+        message.type === "agentSessionCleared"
       ) {
         window.postMessage(
           {
