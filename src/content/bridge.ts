@@ -83,6 +83,12 @@ if (isExtensionContextValid()) {
   try {
     chrome.runtime.onMessage.addListener((message) => {
       if (!message || typeof message !== "object") return;
+      if (message.type === "agentBrowserState") {
+        window.dispatchEvent(
+          new CustomEvent("inuAgentBrowserState", { detail: message.data }),
+        );
+        return;
+      }
       if (
         message.type === "portalAuthCompleted" ||
         message.type === "portalSessionChanged" ||

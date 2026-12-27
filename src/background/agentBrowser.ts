@@ -53,12 +53,250 @@ interface AgentBrowserSession {
   step?: string;
 }
 
-/** 에이전트 창 크기(학생이 "실시간 보기"를 누르면 이 크기로 띄운다) */
-const VIEW_WIDTH = 460;
+/** 에이전트 창 크기(PC 비율). 현재 브라우저 창 크기 기준으로 클램핑해 띄운다. */
+const VIEW_WIDTH = 1040;
 const VIEW_HEIGHT = 780;
+const VIEW_MIN_WIDTH = 840;
+const VIEW_MIN_HEIGHT = 680;
 const VIEWER_HIGHLIGHT_DELAY_MS = 700;
 /** 지금 학생이 보고 있는 작업(창이 펼쳐진 tabKey). 서비스 워커 메모리에만 둔다. */
 const visibleKeys = new Set<string>();
+
+type ViewerStateListener = (state: AgentBrowserViewState) => void;
+let viewerStateListener: ViewerStateListener | null = null;
+
+/** 백그라운드가 뷰어 상태 변화를 웹 탭에 브로드캐스트할 리스너를 등록한다. */
+export function setAgentBrowserStateListener(listener: ViewerStateListener | null): void {
+  viewerStateListener = listener;
+}
+
+function emitViewerState(tabKey: string): void {
+  if (!viewerStateListener) return;
+  void getAgentBrowserViewState(tabKey).then((state) => {
+    viewerStateListener?.(state);
+  });
+}
+
+function computeViewerBounds(current: chrome.windows.Window | null): {
+  width: number;
+  height: number;
+  left?: number;
+  top?: number;
+} {
+  const maxW = current?.width && current.width > 0 ? Math.max(480, current.width - 48) : VIEW_WIDTH;
+  const maxH = current?.height && current.height > 0 ? Math.max(480, current.height - 64) : VIEW_HEIGHT;
+  const width = Math.min(maxW, Math.max(Math.min(VIEW_MIN_WIDTH, maxW), VIEW_WIDTH));
+  const height = Math.min(maxH, Math.max(Math.min(VIEW_MIN_HEIGHT, maxH), VIEW_HEIGHT));
+  const left =
+    current?.left != null && current.width != null
+      ? Math.max(0, current.left + Math.round((current.width - width) / 2))
+      : undefined;
+  const top =
+    current?.top != null && current.height != null
+      ? Math.max(0, current.top + Math.max(24, Math.round((current.height - height) / 2)))
+      : undefined;
+  return { width, height, left, top };
+}
+
+/**
+ * ISOLATED world에 Shadow DOM 기반 입력 차단 오버레이와 플로팅 컨트롤 바를 주입/갱신한다.
+ * - `data-inu-agent-overlay` 속성을 쓰지 않아 `clearAgentHighlightInPage`가 지우지 않는다.
+ * - Shadow DOM 안에 격리되어 학교 페이지 CSS나 스냅샷 DOM에 영향을 주지 않는다.
+ */
+function syncViewerOverlayInPage(opts: {
+  visible: boolean;
+  taskId: string;
+  controller: "agent" | "user";
+  step: string;
+}): boolean {
+  const HOST_ID = "inu-agent-viewer-host";
+  const win = window as unknown as Record<string, unknown>;
+  const prevCleanup = win.__inuViewerGuardCleanup;
+  if (typeof prevCleanup === "function") {
+    try {
+      prevCleanup();
+    } catch {
+      // 무시
+    }
+    win.__inuViewerGuardCleanup = null;
+  }
+
+  const existing = document.getElementById(HOST_ID);
+  if (!opts.visible) {
+    if (existing) existing.remove();
+    return true;
+  }
+
+  let host = existing;
+  if (!host) {
+    host = document.createElement("div");
+    host.id = HOST_ID;
+    host.setAttribute("data-inu-agent-viewer", "1");
+    host.setAttribute("aria-hidden", "true");
+    document.documentElement.appendChild(host);
+  }
+
+  const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
+  while (shadow.firstChild) shadow.removeChild(shadow.firstChild);
+
+  const isAgent = opts.controller === "agent";
+
+  const style = document.createElement("style");
+  style.textContent = `
+    :host { all: initial; }
+    .guard {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483646;
+      background: rgba(15, 23, 42, 0.05);
+      pointer-events: auto;
+      cursor: not-allowed;
+    }
+    .bar {
+      position: fixed;
+      top: 12px;
+      ${isAgent ? "left: 50%; transform: translateX(-50%);" : "right: 12px;"}
+      z-index: 2147483647;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px 8px 12px;
+      border-radius: 12px;
+      background: #191F28;
+      color: #FFFFFF;
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.3;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+      pointer-events: auto;
+      max-width: calc(100vw - 24px);
+    }
+    .badge {
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+      background: ${isAgent ? "#1E3A5F" : "#5C3A00"};
+      color: ${isAgent ? "#CFE2FF" : "#FFD59A"};
+    }
+    .step {
+      color: #D1D6DB;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 240px;
+    }
+    button {
+      all: unset;
+      cursor: pointer;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .primary {
+      background: #01499B;
+      color: #FFFFFF;
+    }
+    .primary:hover { background: #0158BC; }
+    .close {
+      background: rgba(255, 255, 255, 0.12);
+      color: #E5E8EB;
+    }
+    .close:hover { background: rgba(255, 255, 255, 0.2); }
+  `;
+  shadow.appendChild(style);
+
+  if (isAgent) {
+    const guard = document.createElement("div");
+    guard.className = "guard";
+    const stopEvent = (ev: Event) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+    guard.addEventListener("pointerdown", stopEvent, true);
+    guard.addEventListener("mousedown", stopEvent, true);
+    guard.addEventListener("click", stopEvent, true);
+    guard.addEventListener("wheel", stopEvent, { passive: false, capture: true });
+    shadow.appendChild(guard);
+
+    const blockKey = (ev: KeyboardEvent) => {
+      const target = ev.target as Node | null;
+      if (target && host!.contains(target)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+    window.addEventListener("keydown", blockKey, true);
+    window.addEventListener("keypress", blockKey, true);
+    window.addEventListener("keyup", blockKey, true);
+    win.__inuViewerGuardCleanup = () => {
+      window.removeEventListener("keydown", blockKey, true);
+      window.removeEventListener("keypress", blockKey, true);
+      window.removeEventListener("keyup", blockKey, true);
+    };
+  }
+
+  const bar = document.createElement("div");
+  bar.className = "bar";
+
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  badge.textContent = isAgent ? "에이전트 조작 중" : "직접 조작 중";
+  bar.appendChild(badge);
+
+  if (isAgent && opts.step) {
+    const step = document.createElement("span");
+    step.className = "step";
+    step.textContent = opts.step;
+    bar.appendChild(step);
+  }
+
+  const actionBtn = document.createElement("button");
+  actionBtn.className = "primary";
+  actionBtn.textContent = isAgent ? "직접 관리" : "태스크 계속";
+  actionBtn.addEventListener("click", () => {
+    void chrome.runtime.sendMessage({
+      type: "agentBrowserViewer",
+      payload: {
+        action: "control",
+        taskId: opts.taskId,
+        controller: isAgent ? "user" : "agent",
+      },
+    });
+  });
+  bar.appendChild(actionBtn);
+
+  const closeBtn = document.createElement("button");
+  closeBtn.className = "close";
+  closeBtn.textContent = "닫기";
+  closeBtn.addEventListener("click", () => {
+    void chrome.runtime.sendMessage({
+      type: "agentBrowserViewer",
+      payload: { action: "hide", taskId: opts.taskId },
+    });
+  });
+  bar.appendChild(closeBtn);
+
+  shadow.appendChild(bar);
+  return true;
+}
+
+async function applyViewerOverlay(
+  tabId: number,
+  opts: { visible: boolean; taskId: string; controller: "agent" | "user"; step: string },
+): Promise<void> {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: syncViewerOverlayInPage,
+      args: [opts],
+    });
+  } catch {
+    // 학교 밖 페이지 등: 무시
+  }
+}
 
 // --------------------------------------------------------------------------- 세션 저장
 async function loadSessions(): Promise<Record<string, AgentBrowserSession>> {
@@ -331,22 +569,20 @@ export async function getAgentBrowserViewState(tabKey: string): Promise<AgentBro
 export async function showAgentBrowser(tabKey: string): Promise<boolean> {
   const s = (await loadSessions())[tabKey];
   if (!s || !(await tabExists(s.tabId))) return false;
-  // 학생 창 오른쪽 위에 작게 띄운다
   const current = await chrome.windows.getLastFocused().catch(() => null);
-  const left = current?.left != null && current.width ? Math.max(0, current.left + current.width - VIEW_WIDTH - 16) : undefined;
-  const top = current?.top != null ? current.top + 72 : undefined;
+  const { width, height, left, top } = computeViewerBounds(current);
   try {
     if (s.windowId != null && (await windowHolds(s.windowId, s.tabId))) {
       await chrome.windows.update(s.windowId, { state: "normal" });
-      await chrome.windows.update(s.windowId, { focused: true, width: VIEW_WIDTH, height: VIEW_HEIGHT, left, top });
+      await chrome.windows.update(s.windowId, { focused: true, width, height, left, top });
     } else {
-      // 처음 보는 경우: 숨은 탭을 작은 별도 창으로 옮긴다(같은 탭이라 다시 불러오지 않음)
+      // 처음 보는 경우: 숨은 탭을 PC 비율 별도 창으로 옮긴다(같은 탭이라 다시 불러오지 않음)
       const win = await chrome.windows.create({
         tabId: s.tabId,
         type: "popup",
         focused: true,
-        width: VIEW_WIDTH,
-        height: VIEW_HEIGHT,
+        width,
+        height,
         left,
         top,
       });
@@ -354,6 +590,13 @@ export async function showAgentBrowser(tabKey: string): Promise<boolean> {
       await updateSession(tabKey, { windowId: win.id });
     }
     visibleKeys.add(tabKey);
+    await applyViewerOverlay(s.tabId, {
+      visible: true,
+      taskId: tabKey,
+      controller: s.controller === "user" ? "user" : "agent",
+      step: s.step || "",
+    });
+    emitViewerState(tabKey);
     return true;
   } catch {
     return false;
@@ -366,10 +609,17 @@ export async function hideAgentBrowser(tabKey: string): Promise<boolean> {
   if (!s) return false;
   if (s.controller === "user") await setAgentBrowserController(tabKey, "agent");
   visibleKeys.delete(tabKey);
+  await applyViewerOverlay(s.tabId, {
+    visible: false,
+    taskId: tabKey,
+    controller: "agent",
+    step: "",
+  });
   try {
     if (s.windowId != null && (await windowHolds(s.windowId, s.tabId))) {
       await chrome.windows.update(s.windowId, { state: "minimized" });
     }
+    emitViewerState(tabKey);
     return true;
   } catch {
     return false;
@@ -389,7 +639,19 @@ export async function setAgentBrowserController(tabKey: string, controller: "age
   const s = await updateSession(tabKey, { controller, lastUsed: Date.now(), ...(controller === "user" ? { step: "" } : {}) });
   if (!s || !(await tabExists(s.tabId))) return false;
   await applyUserControlFlag(s.tabId, controller === "user");
-  if (controller === "user") await showAgentBrowser(tabKey);
+  if (controller === "user") {
+    await showAgentBrowser(tabKey);
+  } else {
+    if (visibleKeys.has(tabKey)) {
+      await applyViewerOverlay(s.tabId, {
+        visible: true,
+        taskId: tabKey,
+        controller: "agent",
+        step: s.step || "",
+      });
+    }
+    emitViewerState(tabKey);
+  }
   return true;
 }
 
@@ -402,11 +664,21 @@ export async function highlightAgentBrowserTarget(tabKey: string, ref: string, l
   }
 }
 
-/** 학생이 넘겨받은 동안 새 페이지마다 알림창을 가로채지 않게 표시를 다시 심는다. */
+/** 페이지 이동 시 사용자 제어권 플래그와 뷰어 오버레이를 다시 주입한다. */
 export async function reapplyUserControlOnNavigation(tabId: number): Promise<void> {
   const sessions = await loadSessions();
-  const owned = Object.values(sessions).find((s) => s.tabId === tabId && s.controller === "user");
-  if (owned) await applyUserControlFlag(tabId, true);
+  const entry = Object.entries(sessions).find(([, s]) => s.tabId === tabId);
+  if (!entry) return;
+  const [tabKey, s] = entry;
+  if (s.controller === "user") await applyUserControlFlag(tabId, true);
+  if (visibleKeys.has(tabKey)) {
+    await applyViewerOverlay(tabId, {
+      visible: true,
+      taskId: tabKey,
+      controller: s.controller === "user" ? "user" : "agent",
+      step: s.step || "",
+    });
+  }
 }
 
 async function isUserInControl(tabKey: string): Promise<boolean> {
@@ -423,11 +695,18 @@ const OP_TEXT: Record<string, string> = {
 };
 
 function recordProgress(event: AgentBrowserProgress): void {
-  if (event.phase === "start") {
-    void updateSession(event.tabKey, { step: event.label || OP_TEXT[event.op] || "" });
-    return;
-  }
-  void updateSession(event.tabKey, { step: "" });
+  const step = event.phase === "start" ? event.label || OP_TEXT[event.op] || "" : "";
+  void updateSession(event.tabKey, { step }).then((updated) => {
+    if (updated && visibleKeys.has(event.tabKey)) {
+      void applyViewerOverlay(updated.tabId, {
+        visible: true,
+        taskId: event.tabKey,
+        controller: updated.controller === "user" ? "user" : "agent",
+        step,
+      });
+      emitViewerState(event.tabKey);
+    }
+  });
 }
 
 /** BROWSER_ACTION 지시를 Chrome 에이전트 창에서 실행한다. (포털·LMS·도서관 자동 로그인은 inu-action-core 공용 settleLogin 처리) */

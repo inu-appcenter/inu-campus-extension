@@ -177,10 +177,28 @@ describe("runAgentBrowserAction", () => {
     expect(chromeMock.windows.create).not.toHaveBeenCalled();
 
     expect(await showAgentBrowser("task_v")).toBe(true);
-    expect(chromeMock.windows.create).toHaveBeenCalledWith(expect.objectContaining({ tabId: 7, type: "popup" }));
+    expect(chromeMock.windows.create).toHaveBeenCalledWith(
+      expect.objectContaining({ tabId: 7, type: "popup", width: 1040, height: 780 }),
+    );
+    const agentOverlayCall = chromeMock.scripting.executeScript.mock.calls.find(
+      (c: any[]) => c[0].func?.name === "syncViewerOverlayInPage",
+    );
+    expect(agentOverlayCall?.[0]?.args?.[0]).toMatchObject({
+      visible: true,
+      taskId: "task_v",
+      controller: "agent",
+    });
     expect(store.inuAgentBrowserSessions.task_v.windowId).toBe(3);
 
     expect(await setAgentBrowserController("task_v", "user")).toBe(true);
+    const userOverlayCall = chromeMock.scripting.executeScript.mock.calls
+      .filter((c: any[]) => c[0].func?.name === "syncViewerOverlayInPage")
+      .pop();
+    expect(userOverlayCall?.[0]?.args?.[0]).toMatchObject({
+      visible: true,
+      taskId: "task_v",
+      controller: "user",
+    });
     const flagCall = chromeMock.scripting.executeScript.mock.calls.find((c: any[]) => c[0].func?.name === "setAgentUserControlInPage");
     expect(flagCall?.[0]).toMatchObject({ world: "MAIN", args: [true] });
     const refused = await runAgentBrowserAction(

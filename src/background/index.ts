@@ -38,6 +38,7 @@ import {
   reapplyUserControlOnNavigation,
   runAgentBrowserAction,
   setAgentBrowserController,
+  setAgentBrowserStateListener,
   showAgentBrowser,
 } from "./agentBrowser";
 
@@ -195,10 +196,16 @@ function triggerMaintenance(): void {
 }
 
 registerNotificationClickHandler();
+setAgentBrowserStateListener((state) => {
+  void broadcastRuntimeEvent("agentBrowserState", state as unknown as Record<string, unknown>);
+});
 
-// 학생이 에이전트 창을 넘겨받은 동안: 새 페이지에서도 알림창을 학생에게 그대로 보여 준다
+// 학생이 에이전트 창을 넘겨받은 동안 및 뷰어 오버레이 표시 중: 새 페이지마다 상태 다시 심기
 try {
   chrome.webNavigation?.onCommitted.addListener((details) => {
+    if (details.frameId === 0) void reapplyUserControlOnNavigation(details.tabId);
+  });
+  chrome.webNavigation?.onCompleted.addListener((details) => {
     if (details.frameId === 0) void reapplyUserControlOnNavigation(details.tabId);
   });
 } catch {
