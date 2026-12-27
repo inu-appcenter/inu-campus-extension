@@ -112,9 +112,9 @@
       }
       .unlink-note {
         margin: 2px 0 0;
-        font-size: 11px;
+        font-size: 12px;
         line-height: 1.45;
-        color: #6b7684;
+        color: #4e5968;
       }
       .note {
         margin-top: 10px;
@@ -133,9 +133,9 @@
         margin-top: 12px;
         padding-top: 10px;
         border-top: 1px solid #e5e8eb;
-        font-size: 11px;
+        font-size: 12px;
         line-height: 1.45;
-        color: #8b95a1;
+        color: #4e5968;
       }
       .legal-footer a {
         color: #4e5968;
@@ -148,7 +148,7 @@
   </head>
   <body>
     <h1>인천대 서비스 연동 도우미</h1>
-    <p>포털·이러닝·도서관 로그인 세션은 이 브라우저 메모리에서만 처리되며 외부 서버로 전송되지 않습니다.</p>
+    <p>포털·이러닝·도서관 계정으로 에이전트 로그인과 학사 감시를 함께 유지합니다. 비밀번호는 서버에 저장하지 않고 이 브라우저에만 보관합니다.</p>
 
     <div class="status-box" id="status-section">
       <div class="status-row">
@@ -185,7 +185,7 @@
       </div>
       <label class="checkbox-row">
         <input id="input-persist-session" type="checkbox" checked />
-        <span>브라우저 종료 시까지 세션 유지 (공용 PC에서는 해제 권장 · 60분 미사용 시 자동 만료)</span>
+        <span>이 브라우저에 로그인 유지 (공용 PC에서는 해제 권장)</span>
       </label>
       <div class="actions">
         <button id="btn-submit-auth" class="btn-primary" type="submit">
@@ -197,7 +197,7 @@
     <div class="note" id="feedback"></div>
 
     <div class="legal-footer">
-      학번·비밀번호는 포털·이러닝·도서관 연동에만 쓰이며, 브라우저 종료·연동 해제·60분 미사용 시 즉시 파기됩니다.
+      학번·비밀번호는 포털·이러닝·도서관 연동에만 쓰이며, 연동 해제 시 이 브라우저에서 바로 삭제됩니다.
       <a href="https://intip.inuappcenter.kr/privacy" target="_blank" rel="noopener noreferrer">개인정보 처리방침</a>
     </div>
     <script src="popup.js"></script>

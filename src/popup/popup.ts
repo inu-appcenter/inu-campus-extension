@@ -3,14 +3,19 @@ interface ExtensionStatusData {
   hasCredentials?: boolean;
   studentId?: string;
   expiresAt?: number | null;
+  persistent?: boolean;
+  agentLoggedIn?: boolean;
 }
 
-function formatRemainingMinutes(expiresAt?: number | null): string {
-  if (!expiresAt || typeof expiresAt !== "number") return "1회성 사용";
-  const diffMs = expiresAt - Date.now();
-  if (diffMs <= 0) return "만료됨";
-  const mins = Math.max(1, Math.ceil(diffMs / 60_000));
-  return `약 ${mins}분 후 자동 만료`;
+function formatSessionMode(data: ExtensionStatusData): string {
+  if (data.persistent === true) return "유지 중";
+  if (data.expiresAt && typeof data.expiresAt === "number") {
+    const diffMs = data.expiresAt - Date.now();
+    if (diffMs <= 0) return "만료됨";
+    const mins = Math.max(1, Math.ceil(diffMs / 60_000));
+    return `약 ${mins}분 후 만료`;
+  }
+  return "1회성 사용";
 }
 
 function setFeedback(
@@ -47,7 +52,7 @@ async function refreshStatus(): Promise<ExtensionStatusData> {
     if (expiresRow && expiresEl) {
       if (isLinked) {
         expiresRow.classList.remove("hidden");
-        expiresEl.textContent = formatRemainingMinutes(data.expiresAt);
+        expiresEl.textContent = formatSessionMode(data);
       } else {
         expiresRow.classList.add("hidden");
         expiresEl.textContent = "-";
@@ -115,8 +120,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         setFeedback(
           feedbackEl,
           persistSession
-            ? "브라우저 세션에 연동되었습니다."
-            : "이번 요청에 1회 사용하도록 설정되었습니다.",
+            ? "이 브라우저에 로그인을 유지합니다."
+            : "이번 요청에 1회 사용하도록 설정했습니다.",
           "success",
         );
         await refreshStatus();
