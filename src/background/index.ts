@@ -24,6 +24,7 @@ import {
   maskStudentId,
   registerNotificationClickHandler,
   runExtensionMaintenance,
+  runExtensionSnapshotSync,
 } from "./agentSync";
 import { sanitizePortalActionData } from "./ssvSanitizer";
 import {
@@ -324,6 +325,21 @@ async function handleExtensionMessage(
             err instanceof Error ? err.message : "포털 계정 삭제 실패",
         });
       }
+    }
+
+    case "syncCampusSnapshot": {
+      const syncRes = await runExtensionSnapshotSync(
+        {
+          executeAction: executeAgentAction,
+          onUnauthorized: () => clearAllAuthAndBroadcast("expired"),
+        },
+        { force: true },
+      );
+      return wrap({
+        type: "syncCampusSnapshotResult",
+        success: syncRes.synced,
+        data: syncRes,
+      });
     }
 
     case "getAgentSession": {
