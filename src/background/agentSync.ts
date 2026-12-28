@@ -114,3 +114,37 @@ export async function runExtensionMaintenance(hooks: MaintenanceHooks): Promise<
     maintenanceInFlight = false;
   }
 }
+
+export async function runExtensionSnapshotSync(
+  hooks: MaintenanceHooks,
+  options: { force?: boolean } = {},
+): Promise<{ synced: boolean; reason: string }> {
+  if (maintenanceInFlight) {
+    return { synced: false, reason: "in_flight" };
+  }
+  maintenanceInFlight = true;
+  try {
+    const stored = await ChromeAgentSessionStore.getSession();
+    if (!stored) return { synced: false, reason: "unauthorized" };
+
+    const fresh = await agentSessionClient.ensureFreshAgentSession(stored, { skewSeconds: 120 });
+    if (fresh.status === "unauthorized") {
+      if (hooks.onUnauthorized) await hooks.onUnauthorized();
+      return { synced: false, reason: "unauthorized" };
+    }
+    if (fresh.status !== "ok") {
+      return { synced: false, reason: "session_error" };
+    }
+
+    const collector = createCampusSnapshotCollector(hooks.executeAction);
+    return await maybeSyncCampusSnapshot(fresh.session, {
+      agentCoreUrl: AGENT_CORE_URL,
+      getTimestamp: (k) => ChromeSnapshotTimestampStore.getTimestamp(k),
+      setTimestamp: (k, ts) => ChromeSnapshotTimestampStore.setTimestamp(k, ts),
+      loadLocalSnapshot: collector,
+      force: options.force,
+    });
+  } finally {
+    maintenanceInFlight = false;
+  }
+}
