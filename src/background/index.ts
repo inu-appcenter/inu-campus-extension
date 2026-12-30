@@ -79,6 +79,7 @@ const lmsAuthService = createLmsAuthService({
 const executeAgentAction = createAgentActionExecutor({
   driver: portalDriver,
   credentialStore: ChromeSessionCredentialStore,
+  allowServerConfirmed: true,
   domainAuthProviders: {
     LIBRARY: libraryAuthService,
     LMS: lmsAuthService,
